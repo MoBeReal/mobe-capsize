@@ -5,7 +5,8 @@
 # (ANDROID_NDK_HOME).
 #
 # To sign the app, set KEYSTORE (a file) and KEYSTORE_PASSWORD. Without them it gets a
-# throwaway key: it runs, but can't update an app signed with another key.
+# throwaway key: it runs, but can't update an app signed with another key. Set KEYSTORE_CERT
+# too, to stop if the key isn't the one with that SHA-256 fingerprint.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -58,4 +59,8 @@ export KEYSTORE_PASSWORD
 "$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass env:KEYSTORE_PASSWORD \
     --out MoBeCapsize.apk build/aligned.apk
 "$TOOLS/apksigner" verify --verbose MoBeCapsize.apk
+if [ -n "${KEYSTORE_CERT:-}" ]; then
+    "$TOOLS/apksigner" verify --print-certs MoBeCapsize.apk | grep -i "certificate SHA-256 digest: $KEYSTORE_CERT" > /dev/null ||
+        { echo "error: the app isn't signed with the key that KEYSTORE_CERT names" >&2; exit 1; }
+fi
 ls -l MoBeCapsize.apk
