@@ -8,6 +8,35 @@ use mobe_capsize::game::{Capsize, PileKind, TableLayout};
 use mobe_capsize::Card;
 use std::collections::HashMap;
 
+/// Whether the game is played with fingers. (To try the phone version on a computer, set
+/// CAPSIZE_PHONE to a window size, such as 540x1065.)
+pub fn touch() -> bool {
+    cfg!(target_os = "android") || phone_size().is_some()
+}
+
+pub fn phone_size() -> Option<(i32, i32)> {
+    static SIZE: std::sync::OnceLock<Option<(i32, i32)>> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        let text = std::env::var("CAPSIZE_PHONE").ok()?;
+        let (w, h) = text.split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    })
+}
+
+/// A phone held upright: the table and the buttons are arranged for a tall, narrow screen.
+pub fn tall() -> bool {
+    touch() && screen_height() > screen_width() * 1.15
+}
+
+/// Where the mouse or the finger is. A lifted finger isn't anywhere, so nothing stays lit
+/// up after a tap.
+pub fn pointer() -> Vec2 {
+    if touch() && !is_mouse_button_down(MouseButton::Left) && !is_mouse_button_released(MouseButton::Left) {
+        return vec2(-1.0e4, -1.0e4);
+    }
+    mouse_position().into()
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Area {
     pub x: f32,
@@ -76,11 +105,18 @@ fn header_natural_width(font: &Font) -> f32 {
 /// text setting, but never more than the window fits. Windows' display scaling (125%,
 /// 150%...) needs nothing here: macroquad already measures the window in scaled units
 /// and draws everything, text included, at the screen's full resolution.
+///
+/// A phone's window is measured in the screen's own tiny pixels instead, so there everything
+/// follows from the screen's narrow side, taken as 360 units across.
 pub fn ui_scale(font: &Font, large: bool) -> f32 {
-    let wanted: f32 = if large { 1.2 } else { 1.0 };
+    let base = if touch() { screen_width().min(screen_height()) / 360.0 } else { 1.0 };
+    if tall() {
+        return (base * if large { 1.1 } else { 1.0 }).min(screen_height() / 610.0);
+    }
+    let wanted: f32 = base * if large { 1.2 } else { 1.0 };
     let fit_width = screen_width() / header_natural_width(font);
     let fit_height = screen_height() / 680.0; // the tallest panel (Settings) plus the header
-    wanted.min(fit_width).min(fit_height).max(0.6)
+    wanted.min(fit_width).min(fit_height).max(0.6 * base)
 }
 
 /// Round a position to the nearest whole pixel of the screen. Drawing positions are in
@@ -95,7 +131,8 @@ pub struct Board<'a> {
     pub ch: f32, // card height
     pub ui: f32,
     pub header_h: f32,
-    pub bottom: f32, // columns stop here, leaving room for messages
+    pub toolbar_h: f32, // the row of buttons at the bottom of a phone's screen
+    pub bottom: f32,    // columns stop here, leaving room for messages
     origin: Vec2,
     unit_x: f32, // pixels per card width, across (may spread wider than a card)
     pub layout: TableLayout,
@@ -108,14 +145,15 @@ impl<'a> Board<'a> {
         let ui = ui_scale(font, style.large_text);
         let (sw, sh) = (screen_width(), screen_height());
         let header_h = 48.0 * ui;
-        let bottom = sh - 58.0 * ui;
-        let layout = game.layout();
-        let top = header_h + 14.0 * ui;
+        let toolbar_h = if tall() { 62.0 * ui } else { 0.0 };
+        let bottom = sh - toolbar_h - 58.0 * ui;
+        let layout = if tall() { game.layout_tall() } else { game.layout() };
+        let top = header_h + if tall() { 8.0 } else { 14.0 } * ui;
         let cw = (sw / layout.width).min((bottom - top) / layout.height).max(24.0 * ui);
         // If the height decides the card size, spread the piles out a little across the width.
         let unit_x = cw * (sw / (layout.width * cw)).clamp(1.0, 1.3);
         let origin = vec2((sw - layout.width * unit_x) / 2.0, top);
-        Board { cw, ch: cw * 1.4, ui, header_h, bottom, origin, unit_x, layout, font, style }
+        Board { cw, ch: cw * 1.4, ui, header_h, toolbar_h, bottom, origin, unit_x, layout, font, style }
     }
 
     /// Top-left corner of a pile's place.
@@ -136,7 +174,7 @@ impl<'a> Board<'a> {
     /// Spacing between cards in a column: enough to show the whole suit symbol in the
     /// corner, since suits are what matters here.
     pub fn step(&self) -> f32 {
-        self.ch * 0.31
+        self.ch * if tall() { 0.46 } else { 0.31 }
     }
 
     /// Where each card of a pile is drawn: foundations stack up, columns spread down
@@ -156,7 +194,7 @@ impl<'a> Board<'a> {
     /// The button above a column that turns it over.
     pub fn flip_area(&self, pile: usize) -> Area {
         let p = self.spot(pile);
-        let (w, h) = (self.cw * 0.62, self.cw * 0.40);
+        let (w, h) = if tall() { (self.cw, self.cw * 0.80) } else { (self.cw * 0.62, self.cw * 0.40) };
         Area { x: p.x + (self.cw - w) / 2.0, y: p.y - h - self.cw * 0.08, w, h }
     }
 
@@ -248,9 +286,24 @@ impl<'a> Board<'a> {
         self.text(text, cx - d.width / 2.0, cy - d.height / 2.0 + d.offset_y, size, color);
     }
 
+    /// Text broken into lines no wider than `room`.
+    pub fn wrap(&self, text: &str, size: f32, room: f32) -> Vec<String> {
+        let mut lines = vec![String::new()];
+        for word in text.split_whitespace() {
+            let line = lines.last_mut().expect("there is always a line");
+            let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if line.is_empty() || self.text_size(&longer, size).width <= room {
+                *line = longer;
+            } else {
+                lines.push(word.to_string());
+            }
+        }
+        lines
+    }
+
     /// Text centred in an area, shrunk if it doesn't fit.
     pub fn text_fit(&self, text: &str, area: &Area, size: f32, color: Color) {
-        let room = area.w - 12.0 * self.ui;
+        let room = area.w - if tall() { 6.0 } else { 12.0 } * self.ui;
         let w = self.text_size(text, size).width;
         let size = if w > room && w > 0.0 { size * room / w } else { size };
         let c = area.centre();

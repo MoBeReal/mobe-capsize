@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MoBe Capsize</string>
+    <!-- The header's colour with the Sea table, shown behind the clock and the Back bar. -->
+    <color name="dark_sea">#072D38</color>
+    <color name="icon_sky">#A0D8E6</color>
+    <style name="Game" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/dark_sea</item>
+        <item name="android:statusBarColor">@color/dark_sea</item>
+        <item name="android:navigationBarColor">@color/dark_sea</item>
+    </style>
+</resources>

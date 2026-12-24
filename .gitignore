@@ -1,1 +1,8 @@
 /target
+/previous_versions
+
+# The Android app: what the build makes, and signing keys
+/android/build
+*.apk
+*.p12
+*.jks

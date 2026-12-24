@@ -3,7 +3,7 @@
 //! Each panel is described as a list of widgets (where they are and what they do);
 //! the same list is used to draw it and to handle clicks, so the two always agree.
 
-use crate::board::{Area, Board};
+use crate::board::{tall, touch, Area, Board};
 use crate::draw::*;
 use crate::settings::{self, Animations, CardStyle};
 use crate::sound::Sfx;
@@ -74,7 +74,8 @@ const SLIDER_VALUE_W: f32 = 62.0;
 impl<'a, 'b> Rows<'a, 'b> {
     fn new(b: &'a Board<'b>, panel: &Area) -> Rows<'a, 'b> {
         let u = b.ui;
-        Rows { b, x: panel.x + 22.0 * u, w: panel.w - 44.0 * u, y: panel.y + 16.0 * u, u, out: Vec::new() }
+        let side = if tall() { 14.0 } else { 22.0 } * u;
+        Rows { b, x: panel.x + side, w: panel.w - 2.0 * side, y: panel.y + 16.0 * u, u, out: Vec::new() }
     }
 
     /// The finished panel: as tall as its contents, centred below the header.
@@ -102,18 +103,7 @@ impl<'a, 'b> Rows<'a, 'b> {
     /// A paragraph of small text, wrapped to the panel's width.
     fn note(&mut self, text: &str) {
         let size = NOTE_SIZE * self.u;
-        let mut line = String::new();
-        let mut lines = Vec::new();
-        for word in text.split_whitespace() {
-            let candidate = if line.is_empty() { word.to_string() } else { format!("{} {}", line, word) };
-            if self.b.text_size(&candidate, size).width > self.w && !line.is_empty() {
-                lines.push(std::mem::replace(&mut line, word.to_string()));
-            } else {
-                line = candidate;
-            }
-        }
-        lines.push(line);
-        for l in lines {
+        for l in self.b.wrap(text, size, self.w) {
             let a = Area { x: self.x, y: self.y, w: self.w, h: 21.0 * self.u };
             self.push(a, Look::Note, l, Action::Nothing);
             self.y += 21.0 * self.u;
@@ -126,16 +116,16 @@ impl<'a, 'b> Rows<'a, 'b> {
         let gap = 8.0 * self.u;
         let w = (self.w - gap * (items.len() as f32 - 1.0)) / items.len() as f32;
         for (i, (text, action, on)) in items.iter().enumerate() {
-            let a = Area { x: self.x + i as f32 * (w + gap), y: self.y, w, h: 34.0 * self.u };
+            let a = Area { x: self.x + i as f32 * (w + gap), y: self.y, w, h: (34.0 + taller()) * self.u };
             self.push(a, Look::Button { on: *on }, *text, *action);
         }
-        self.y += 42.0 * self.u;
+        self.y += (42.0 + taller()) * self.u;
     }
 
     /// A label on the left and a choice of options on the right.
     fn choice(&mut self, label: &str, items: &[(&str, Action, bool)]) {
-        let h = 30.0 * self.u;
-        let label_w = self.w * 0.46;
+        let h = (30.0 + taller()) * self.u;
+        let label_w = self.w * if tall() { 0.42 } else { 0.46 };
         self.push(Area { x: self.x, y: self.y, w: label_w, h }, Look::Label, label, Action::Nothing);
         let gap = 5.0 * self.u;
         let room = self.w - label_w;
@@ -153,7 +143,7 @@ impl<'a, 'b> Rows<'a, 'b> {
 
     /// A label, an on/off switch and a volume slider.
     fn volume(&mut self, label: &str, on: bool, make: fn(bool) -> Action, level: f32, slider: Action) {
-        let h = 30.0 * self.u;
+        let h = (30.0 + taller()) * self.u;
         let label_w = self.w * 0.30;
         self.push(Area { x: self.x, y: self.y, w: label_w, h }, Look::Label, label, Action::Nothing);
         let sw = 46.0 * self.u;
@@ -167,7 +157,7 @@ impl<'a, 'b> Rows<'a, 'b> {
 
     fn swatches(&mut self, label: &str, count: usize, selected: usize, backs: bool) {
         let h = 34.0 * self.u;
-        let label_w = self.w * 0.46;
+        let label_w = self.w * if tall() { 0.42 } else { 0.46 };
         self.push(Area { x: self.x, y: self.y, w: label_w, h }, Look::Label, label, Action::Nothing);
         let gap = 6.0 * self.u;
         let room = self.w - label_w;
@@ -201,6 +191,15 @@ impl<'a, 'b> Rows<'a, 'b> {
     }
 }
 
+/// Fingers need taller buttons than a mouse does.
+fn taller() -> f32 {
+    if touch() {
+        6.0
+    } else {
+        0.0
+    }
+}
+
 impl App {
     /// The panel's frame: centred below the header, as tall as it needs.
     fn panel_area(&self, b: &Board, width: f32, height: f32) -> Area {
@@ -222,8 +221,16 @@ impl App {
                 r.buttons(&Level::ALL.map(|l| (l.name(), Action::Level(l), fresh && l == s.level)));
                 r.note("Calm deals need 1 flip, Choppy 2, Rough 3 and Storm all 4. Any is a deal of any kind that can be won.");
                 r.gap(4.0);
-                r.on_off("Practice: unlimited flips", s.practice, Action::Practice);
-                r.note("Practice games aren't counted in the statistics. You can switch in the middle of a game.");
+                r.on_off(
+                    if tall() { "Unlimited flips" } else { "Practice: unlimited flips" },
+                    s.practice,
+                    Action::Practice,
+                );
+                r.note(if tall() {
+                    "Practice games aren't counted in the statistics."
+                } else {
+                    "Practice games aren't counted in the statistics. You can switch in the middle of a game."
+                });
                 r.gap(6.0);
                 r.buttons(&[("Deal", Action::NewGame, false), ("Restart deal", Action::Restart, false)]);
                 let today = settings::today();
@@ -239,7 +246,11 @@ impl App {
                 let mut r = Rows::new(b, &panel);
                 r.title("Settings");
                 r.on_off("Show if winnable", s.show_winnable, Action::ShowWinnable);
-                r.on_off("Auto-move to foundations", s.auto_move, Action::AutoMove);
+                r.on_off(
+                    if tall() { "Cards go home" } else { "Auto-move to foundations" },
+                    s.auto_move,
+                    Action::AutoMove,
+                );
                 r.volume("Music", s.music, Action::Music, s.music_volume, Action::MusicVolume);
                 r.volume("Sound effects", s.sound, Action::Sound, s.sound_volume, Action::SoundVolume);
                 r.choice(
@@ -293,7 +304,17 @@ impl App {
                 r.stat("Sound", if self.sound_working { "Working" } else { "Not working" }.to_string());
                 r.note(&self.sound_status);
                 r.gap(4.0);
-                let reset = if self.confirm_reset { "Click again to reset" } else { "Reset these statistics" };
+                let reset = if self.confirm_reset {
+                    if touch() {
+                        "Tap again to reset"
+                    } else {
+                        "Click again to reset"
+                    }
+                } else if tall() {
+                    "Reset these"
+                } else {
+                    "Reset these statistics"
+                };
                 r.buttons(&[("Play test sound", Action::TestSound, false), (reset, Action::ResetStats, false)]);
                 r.buttons(&[("Close", Action::Close, false)]);
                 r.finish(panel)

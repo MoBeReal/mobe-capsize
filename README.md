@@ -1,12 +1,20 @@
 # MoBe Capsize
 
-A solitaire for Windows, written in Rust, where you can turn whole columns of cards upside down. The rules were found by a computer search through 13,620 solitaire rule sets. The look, sounds and most of the window code come from [MoBe Solitaire](https://github.com/MoBeReal/mobe-solitaire).
+A solitaire for Windows and Android, written in Rust, where you can turn whole columns of cards upside down. The rules were found by a computer search through 13,620 solitaire rule sets. The look, sounds and most of the window code come from [MoBe Solitaire](https://github.com/MoBeReal/mobe-solitaire).
 
 ![A short-deck deal in MoBe Capsize, with one boat already capsized](docs/screenshot.png)
 
 ## Download
 
 Get the latest `MoBeCapsize-…-windows-x64.exe` from [Releases](https://github.com/MoBeReal/mobe-capsize/releases). There's nothing to install: put it anywhere and double-click it. Windows may warn about an unknown publisher the first time, because the program isn't digitally signed: choose **More info**, then **Run anyway**.
+
+### Android
+
+The same release page has `MoBeCapsize-…-android.apk`, for phones with Android 8 or later (64-bit ARM, which is nearly all of them). Download it on the phone and open it; Android asks for permission to install apps from your browser the first time. The app needs no permissions and doesn't use the internet.
+
+![A deal on a phone](docs/phone.png)
+
+On a phone, tap a card to send it to the best place, or drag it. Tap the arrows above a column to turn it over. Back closes a panel.
 
 ## Build it yourself
 
@@ -20,6 +28,8 @@ The program is written to `target\release\mobe-capsize.exe`. It's a single file 
 - `cargo test` runs the tests.
 
 On Linux, install the ALSA development package first (`libasound2-dev` on Ubuntu).
+
+The Android app is the same program, with a small Java part around it, in the `android` folder. GitHub builds it with `android/build.sh`. To see the phone's layout in a window on a computer, set `CAPSIZE_PHONE` to a size first, for example `540x1065`.
 
 ## Rules
 

@@ -2,7 +2,7 @@
 //! how the game was found. It scrolls, and looks like the web version of Capsize, with
 //! the same colours and lettering whatever the table colour.
 
-use crate::board::{snap, Area, Board};
+use crate::board::{snap, touch, Area, Board};
 use crate::draw::{draw_boat, draw_suit, rounded_rect, with_alpha, RED_SUIT};
 use macroquad::prelude::*;
 use mobe_capsize::Suit;
@@ -30,6 +30,18 @@ const RULES: [&str; 7] = [
 ];
 
 const CONTROLS: &str = "Drag a card, or click it to send it to the best place. Keyboard: the arrow keys choose a card, and Enter or Space picks it up and puts it down. **F** flips the column under the mouse, **U** undoes, **Y** redoes, **H** gives a hint, **A** sends cards home, **N** deals a new game, **R** restarts, **P** pauses, **M** and **S** switch the music and sounds, and **F1** opens this page. With real cards, deal ace to 9 into seven columns, or the whole pack into ten.";
+
+/// What differs when playing with fingers.
+const FLIP_RULE_TOUCH: &str = "**Four times per deal you can turn a whole column over**, so that its buried end comes to the front. Tap the arrows above a column. Each flip sinks a boat.";
+const CONTROLS_TOUCH: &str = "Tap a card to send it to the best place, or drag it where you want it. **Undo** goes back as far as you like, and **Hint** shows a move that leads to a win. With real cards, deal ace to 9 into seven columns, or the whole pack into ten.";
+
+fn rules() -> [&'static str; 7] {
+    let mut rules = RULES;
+    if touch() {
+        rules[3] = FLIP_RULE_TOUCH;
+    }
+    rules
+}
 
 /// Short-deck deals that can be won, by the number of flips allowed.
 const CHANCES: [(&str, f32); 5] =
@@ -67,7 +79,9 @@ pub struct Guide {
     bold: Font,
     scroll: f32,
     target: f32,
-    thumb_grab: Option<f32>, // dragging the scroll bar: where on it the mouse took hold
+    thumb_grab: Option<f32>,     // dragging the scroll bar: where on it the mouse took hold
+    finger: Option<(Vec2, f32)>, // scrolling with a finger: where it came down, and its height now
+    speed: f32,                  // how fast the page moves on once the finger has gone
 }
 
 impl Guide {
@@ -80,12 +94,15 @@ impl Guide {
             scroll: 0.0,
             target: 0.0,
             thumb_grab: None,
+            finger: None,
+            speed: 0.0,
         }
     }
 
     /// Back to the top, for when the page is opened.
     pub fn open(&mut self) {
         (self.scroll, self.target, self.thumb_grab) = (0.0, 0.0, None);
+        (self.finger, self.speed) = (None, 0.0);
     }
 
     // ----- Input ---------------------------------------------------------------
@@ -94,6 +111,9 @@ impl Guide {
     pub fn update(&mut self, b: &Board, m: Vec2) -> bool {
         let view = screen_height() - b.header_h;
         let most = (self.page(b, false, 0.0) - view).max(0.0);
+        if touch() {
+            return self.finger_scroll(b, m, most);
+        }
         // Windows reports the wheel in steps of 120, other systems in steps of 1.
         let wheel = mouse_wheel().1 / if cfg!(windows) { 120.0 } else { 1.0 };
         self.target -= wheel * 110.0 * b.ui;
@@ -132,6 +152,32 @@ impl Guide {
         back
     }
 
+    /// The page follows the finger, and glides on when it's flicked. True for a tap on the
+    /// button back to the game.
+    fn finger_scroll(&mut self, b: &Board, m: Vec2, most: f32) -> bool {
+        let dt = get_frame_time().clamp(0.001, 0.1);
+        let mut back = false;
+        if is_mouse_button_pressed(MouseButton::Left) && m.y > b.header_h {
+            self.finger = Some((m, m.y));
+            self.speed = 0.0;
+        }
+        if let Some((start, y)) = self.finger {
+            let moved = y - m.y;
+            self.scroll += moved;
+            self.speed += (moved / dt - self.speed) * 0.35;
+            self.finger = Some((start, m.y));
+            if !is_mouse_button_down(MouseButton::Left) {
+                self.finger = None;
+                back = (m - start).length() < 10.0 * b.ui && self.back_button(b).contains(m);
+            }
+        } else {
+            self.scroll += self.speed * dt;
+            self.speed *= (-3.2 * dt).exp();
+        }
+        self.scroll = self.scroll.clamp(0.0, most);
+        back
+    }
+
     /// The strip the scroll bar runs in, and the bar.
     fn scroll_bar(&self, b: &Board, most: f32) -> (Area, Area) {
         let view = screen_height() - b.header_h;
@@ -145,7 +191,7 @@ impl Guide {
     fn back_button(&self, b: &Board) -> Area {
         let (x, w) = content(b);
         let u = b.ui;
-        let width = 172.0 * u;
+        let width = if narrow(b) { 84.0 } else { 172.0 } * u;
         Area { x: x + w - width, y: b.header_h - self.scroll + 22.0 * u, w: width, h: 44.0 * u }
     }
 
@@ -157,8 +203,9 @@ impl Guide {
         let back = self.back_button(b);
         rounded_rect(back.x, back.y, back.w, back.h, 10.0 * u, if back.contains(m) { CORAL_HOVER } else { CORAL });
         let ink = Ink { face: Face::Bold, size: 16.0 * u, line: 1.0, color: CORAL_INK };
-        let w = self.width("Back to the game", ink);
-        self.plain("Back to the game", back.x + (back.w - w) / 2.0, back.y + back.h / 2.0 + ink.size * 0.35, ink);
+        let label = if narrow(b) { "Back" } else { "Back to the game" };
+        let w = self.width(label, ink);
+        self.plain(label, back.x + (back.w - w) / 2.0, back.y + back.h / 2.0 + ink.size * 0.35, ink);
         let most = height - (screen_height() - b.header_h);
         if most > 0.0 {
             let (_, thumb) = self.scroll_bar(b, most);
@@ -181,7 +228,7 @@ impl Guide {
         // Its height is needed first, for the background behind the text.
         let bullet = text(Face::Text, 16.0, 1.55, INK);
         let indent = 20.0 * u;
-        let heights = RULES.map(|r| self.rich(r, 0.0, 0.0, col_w - indent, bullet, false) + 10.0 * u);
+        let heights = rules().map(|r| self.rich(r, 0.0, 0.0, col_w - indent, bullet, false) + 10.0 * u);
         let all: f32 = heights.iter().sum();
         let mut first = RULES.len(); // how many rules go in the first column
         if two_columns {
@@ -191,16 +238,24 @@ impl Guide {
         let rules_h =
             if two_columns { heights[..first].iter().sum::<f32>().max(heights[first..].iter().sum()) } else { all };
         let small = text(Face::Text, 14.5, 1.55, INK);
-        let controls_h = self.rich(CONTROLS, 0.0, 0.0, w, small, false);
+        let controls = if touch() { CONTROLS_TOUCH } else { CONTROLS };
+        let controls_h = self.rich(controls, 0.0, 0.0, w, small, false);
         let rules_top = top + 104.0 * u;
         let controls_top = rules_top + rules_h + 12.0 * u;
         let sea = controls_top + controls_h + 118.0 * u; // where the waves are
         if show {
             draw_rectangle(0.0, b.header_h, sw, screen_height(), DEEP);
             draw_rectangle(0.0, top, sw, sea - top, SKY);
-            self.rich("How to play", x, top + 26.0 * u, w, text(Face::Title, 42.0, 1.1, INK), true);
+            self.rich(
+                "How to play",
+                x,
+                top + 26.0 * u,
+                w,
+                text(Face::Title, if narrow(b) { 36.0 } else { 42.0 }, 1.1, INK),
+                true,
+            );
             let mut y = rules_top;
-            for (i, rule) in RULES.iter().enumerate() {
+            for (i, rule) in rules().iter().enumerate() {
                 let second = i >= first;
                 if i == first {
                     y = rules_top;
@@ -210,7 +265,7 @@ impl Guide {
                 self.rich(rule, cx + indent, y, col_w - indent, bullet, true);
                 y += heights[i];
             }
-            self.rich(CONTROLS, x, controls_top, w, small, true);
+            self.rich(controls, x, controls_top, w, small, true);
             self.fleet(b, sea, time);
         }
 
@@ -221,7 +276,7 @@ impl Guide {
             x,
             y,
             w,
-            text(Face::Title, 36.0, 1.12, FOAM),
+            text(Face::Title, if narrow(b) { 30.0 } else { 36.0 }, 1.12, FOAM),
             show,
         );
         y += 20.0 * u;
@@ -271,7 +326,7 @@ impl Guide {
             let roll = if i == rolling && time > 5.0 && part < 1.0 { part * part * (3.0 - 2.0 * part) } else { 0.0 };
             let under = (1.0 - (roll * 2.0 * PI).cos()) / 2.0;
             let at = vec2(x + w * (i as f32 + 0.5) / 4.0, sea - 3.0 * u + phase.cos() * 2.0 * u);
-            draw_boat(at, 88.0 * u, roll * 2.0 * PI + phase.sin() * 0.05, 1.0 - 0.3 * under);
+            draw_boat(at, (88.0 * u).min(w / 4.2), roll * 2.0 * PI + phase.sin() * 0.05, 1.0 - 0.3 * under);
         }
         // The sea, over the bottom of the hulls (and all of a boat that's upside down).
         let sw = screen_width();
@@ -362,6 +417,11 @@ impl Guide {
         }
         line_h * (line + 1) as f32
     }
+}
+
+/// Too narrow for the title beside a wide button.
+fn narrow(b: &Board) -> bool {
+    content(b).1 < 440.0 * b.ui
 }
 
 /// Where the page's content runs across the window: its left edge and width.

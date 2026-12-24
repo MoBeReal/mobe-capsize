@@ -1,6 +1,6 @@
 //! Settings, statistics and the saved game, kept in small text files:
 //! %APPDATA%\MoBe Capsize on Windows, ~/Library/Application Support/MoBe Capsize on Mac,
-//! ~/.config/MoBe Capsize on Linux.
+//! ~/.config/MoBe Capsize on Linux, and the app's own storage on Android.
 
 use mobe_capsize::game::{Deck, Level};
 use std::collections::HashMap;
@@ -100,7 +100,8 @@ impl Default for Settings {
             back: 0,
             four_colour: false,
             large_text: false,
-            card_style: CardStyle::Classic,
+            // On a phone the cards are small, so their corners need to be large.
+            card_style: if crate::board::touch() { CardStyle::LargeIndex } else { CardStyle::Classic },
         }
     }
 }
@@ -359,7 +360,23 @@ pub fn today() -> u32 {
         unsafe { GetLocalTime(&mut t) };
         t.year as u32 * 10_000 + t.month as u32 * 100 + t.day as u32
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        extern "C" {
+            fn time(now: *mut std::ffi::c_long) -> std::ffi::c_long;
+            fn localtime_r(time: *const std::ffi::c_long, out: *mut [i32; 32]) -> *mut [i32; 32];
+        }
+        // The C library's `struct tm` starts with seconds, minutes, hours, day, month and
+        // year as 32-bit numbers, and is well under 128 bytes long.
+        let mut t = [0i32; 32];
+        // SAFETY: both only fill in what they are given.
+        unsafe {
+            let now = time(std::ptr::null_mut());
+            localtime_r(&now, &mut t);
+        }
+        (t[5] + 1900) as u32 * 10_000 + (t[4] + 1) as u32 * 100 + t[3] as u32
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         // Elsewhere: the date in UTC.
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);

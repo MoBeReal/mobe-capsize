@@ -1,0 +1,25 @@
+# The Android app: the same program as on Windows (../src/main.rs), built as the native
+# library that the app's small Java part loads. Its version comes from ../Cargo.toml.
+[package]
+name = "capsize-android"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "capsize"
+path = "../src/main.rs"
+crate-type = ["cdylib"]
+test = false
+
+[dependencies]
+macroquad = { version = "0.4", features = ["audio"] }
+mobe-capsize = { path = ".." }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

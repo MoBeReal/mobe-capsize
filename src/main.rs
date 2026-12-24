@@ -7,10 +7,15 @@
 //! Keys: arrows to choose a card, Enter or Space to pick it up and put it down, F flip a
 //! column, U or Ctrl+Z undo, Y or Ctrl+Y redo, H hint, A auto, N new game, R restart,
 //! P pause, M music, S sound effects, F1 how to play, Esc close a panel or let go of a card.
+//!
+//! It is also an Android app (see the android folder): there, a finger does what the mouse
+//! does, and an upright screen has its own arrangement (`tall` in src/board.rs).
 
 // In release builds on Windows, don't open a console window next to the game.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "android")]
+mod android;
 mod board;
 mod cards;
 mod draw;
@@ -21,7 +26,7 @@ mod panels;
 mod settings;
 mod sound;
 
-use board::{Area, Board, Key, Placed, BUTTON_LABEL_SIZE, HEADER_LABELS};
+use board::{pointer, tall, touch, Area, Board, Key, Placed, BUTTON_LABEL_SIZE, HEADER_LABELS};
 use draw::*;
 use effects::{Cascade, CascadeState, Effect, Fx, Particles, Sounds};
 use macroquad::prelude::*;
@@ -58,6 +63,8 @@ const UNDO_ALERT_TIME: f64 = 6.0;
 const HINT_TIME: f64 = 3.0;
 /// Pause the clock after this long without any input.
 const IDLE_PAUSE: f64 = 120.0;
+/// On a phone, no picture for this long means that another app was in front.
+const AWAY: f32 = 1.5;
 
 /// The font, built into the program so it looks the same on every computer.
 const FONT_BYTES: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
@@ -80,6 +87,9 @@ fn window_conf() -> Conf {
 /// (A 1366 x 768 laptop at 125% scaling only has room for about 1050 x 540.)
 /// The window can always be resized or maximized afterwards.
 fn start_size() -> (i32, i32) {
+    if let Some(size) = board::phone_size() {
+        return size;
+    }
     let (mut w, mut h) = (1100, 820);
     if let Some((free_w, free_h)) = screen_work_area() {
         // Leave room for the window's title bar and borders.
@@ -303,6 +313,14 @@ struct Drag {
     grab: Vec2,  // where on the card the mouse grabbed it
     begin: Vec2, // mouse position when the button went down
     moved: bool, // false while it's still just a click
+    lift: f32,   // how far above the finger the card is held, so that it can be seen
+}
+
+impl Drag {
+    /// The top-left corner of the first card, for the mouse or finger at `m`.
+    fn held_at(&self, m: Vec2) -> Vec2 {
+        m - self.grab - vec2(0.0, self.lift)
+    }
 }
 
 /// What the solver found about whether a position can be won, shown in the header.
@@ -1288,6 +1306,9 @@ impl App {
     // ----- Finding things under the mouse ----------------------------------
 
     fn buttons(&self, b: &Board) -> Vec<(Button, Area, String)> {
+        if tall() {
+            return self.phone_buttons(b);
+        }
         let size = BUTTON_LABEL_SIZE * b.ui;
         let mut x = 10.0 * b.ui;
         let mut out = Vec::new();
@@ -1308,13 +1329,55 @@ impl App {
         out
     }
 
+    /// On a phone: four small buttons at the top, and those used all the time at the bottom,
+    /// within reach of a thumb.
+    fn phone_buttons(&self, b: &Board) -> Vec<(Button, Area, String)> {
+        let (sw, sh, u) = (screen_width(), screen_height(), b.ui);
+        let top = [Button::Pause, Button::Stats, Button::Settings, Button::Help];
+        let mut out: Vec<_> = (0..4)
+            .map(|i| {
+                let x = sw - (6.0 + 44.0 * (4 - i) as f32) * u;
+                (top[i], Area { x, y: 4.0 * u, w: 40.0 * u, h: b.header_h - 8.0 * u }, String::new())
+            })
+            .collect();
+        if self.shows_toolbar() {
+            let (n, gap) = (5, 6.0 * u);
+            let w = (sw - gap * (n + 1) as f32) / n as f32;
+            out.extend((0..n).map(|i| {
+                let area = Area { x: gap + i as f32 * (w + gap), y: sh - b.toolbar_h + 7.0 * u, w, h: 48.0 * u };
+                (BUTTONS[i], area, HEADER_LABELS[i].to_string())
+            }));
+        }
+        out
+    }
+
+    /// A panel, the How to play page and the pause screen take the place of the buttons at
+    /// the bottom.
+    fn shows_toolbar(&self) -> bool {
+        tall() && self.panel == Panel::None && self.paused_at.is_none()
+    }
+
+    /// The two buttons on the panel after a win, for fingers: a new game, and this one again.
+    fn win_buttons(&self, b: &Board) -> [Area; 2] {
+        let (u, panel) = (b.ui, win_panel_area(b));
+        let gap = 10.0 * u;
+        let w = (panel.w - 3.0 * gap) / 2.0;
+        [0.0, 1.0].map(|i| Area { x: panel.x + gap + i * (w + gap), y: panel.y + panel.h - 58.0 * u, w, h: 46.0 * u })
+    }
+
     /// The card under the mouse, if it can be picked up: its pile, its place there, and
     /// its top-left corner.
     fn hit(&self, b: &Board, m: Vec2) -> Option<(usize, usize, Vec2)> {
         self.game.piles().iter().enumerate().find_map(|(pile, cards)| {
             let i = cards.len().checked_sub(1)?;
             let pos = b.card_positions(cards, pile)[i];
-            (b.card_at(pos).contains(m) && self.game.can_pick(pile, i)).then_some((pile, i, pos))
+            let mut area = b.card_at(pos);
+            if touch() {
+                // A little room around the card for a finger that lands beside it.
+                let (side, below) = (3.0 * b.ui, 16.0 * b.ui);
+                area = Area { x: area.x - side, w: area.w + 2.0 * side, h: area.h + below, ..area };
+            }
+            (area.contains(m) && self.game.can_pick(pile, i)).then_some((pile, i, pos))
         })
     }
 
@@ -1332,7 +1395,7 @@ impl App {
     /// Where dragged cards would land: the pile they overlap most where the move is
     /// allowed, or else simply the one they overlap most (to explain why not).
     fn drop_target(&self, b: &Board, drag: &Drag, m: Vec2) -> Option<usize> {
-        let top_left = m - drag.grab;
+        let top_left = drag.held_at(m);
         let held = b.card_at(top_left);
         let mut options: Vec<(f32, usize)> = (0..b.layout.spots.len())
             .filter(|&p| p != drag.pile)
@@ -1437,8 +1500,10 @@ impl App {
 
     fn update(&mut self, b: &Board, sounds: &mut Sounds) {
         let now = get_time();
-        let (mx, my) = mouse_position();
-        let m = vec2(mx, my);
+        let m = pointer();
+        if touch() && get_frame_time() > AWAY {
+            self.back_from_away(get_frame_time() as f64);
+        }
         self.anims.retain(|a| !a.done(now));
 
         self.check_planner();
@@ -1473,7 +1538,11 @@ impl App {
             && now - self.last_input > IDLE_PAUSE
         {
             self.toggle_pause();
-            self.say("Paused because you stepped away. Click or press P to continue.");
+            self.say(if touch() {
+                "Paused because you stepped away."
+            } else {
+                "Paused because you stepped away. Click or press P to continue."
+            });
         }
 
         // Winning: record it, and start the celebration once the cards have settled.
@@ -1539,6 +1608,21 @@ impl App {
         self.particles.update();
     }
 
+    /// Another app was in front for a while: the clock doesn't count that time.
+    fn back_from_away(&mut self, secs: f64) {
+        if self.started_at.is_some() && self.won_at.is_none() && self.paused_at.is_none() {
+            self.paused_total += secs;
+        }
+        self.last_input = get_time();
+        self.drag = None;
+    }
+
+    /// Whether the phone's Back button has something to close. If not, it leaves the game.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    fn can_go_back(&self) -> bool {
+        self.panel != Panel::None || self.paused_at.is_some()
+    }
+
     fn keyboard_input(&mut self, b: &Board) {
         if self.drag.is_some() || self.pending.is_some() {
             return;
@@ -1559,7 +1643,11 @@ impl App {
             }
             return;
         }
-        if is_key_pressed(KeyCode::Escape) {
+        if is_key_pressed(KeyCode::Back) && self.paused_at.is_some() {
+            self.toggle_pause();
+            return;
+        }
+        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Back) {
             if self.panel != Panel::None {
                 self.panel = Panel::None;
             } else {
@@ -1624,7 +1712,8 @@ impl App {
     }
 
     fn mouse_input(&mut self, b: &Board, m: Vec2) {
-        if is_mouse_button_pressed(MouseButton::Left) {
+        // (A second finger while a card is held changes nothing.)
+        if is_mouse_button_pressed(MouseButton::Left) && self.drag.is_none() {
             self.keyboard = false;
             let button = self.buttons(b).into_iter().find(|(_, area, _)| area.contains(m));
             if let Some((button, _, _)) = button {
@@ -1650,6 +1739,16 @@ impl App {
                 return;
             }
             if self.won_at.is_some() {
+                if touch() && matches!(self.cascade, CascadeState::Done) {
+                    let [new, again] = self.win_buttons(b);
+                    if new.contains(m) {
+                        self.sfx(Sfx::Click, 0.8);
+                        self.new_game(b, None, None);
+                    } else if again.contains(m) {
+                        self.restart(b);
+                    }
+                    return;
+                }
                 self.anims.clear(); // click to skip the last cards going home
                 self.home_effects.clear();
                 return;
@@ -1663,7 +1762,7 @@ impl App {
                 let cards = self.game.piles()[pile][start..].to_vec();
                 let keys: HashSet<Key> = cards.iter().map(|c| c.key()).collect();
                 self.anims.retain(|a| !keys.contains(&a.card.key()));
-                self.drag = Some(Drag { pile, start, cards, grab: m - pos, begin: m, moved: false });
+                self.drag = Some(Drag { pile, start, cards, grab: m - pos, begin: m, moved: false, lift: 0.0 });
                 self.sfx(Sfx::Pick, 0.7);
             }
         }
@@ -1689,8 +1788,11 @@ impl App {
         }
 
         if let Some(drag) = &mut self.drag {
-            if (m - drag.begin).length() > 5.0 * b.ui {
+            if (m - drag.begin).length() > if touch() { 9.0 } else { 5.0 } * b.ui {
                 drag.moved = true;
+            }
+            if touch() && drag.moved {
+                drag.lift += (0.55 * b.ch - drag.lift) * (get_frame_time() * 14.0).min(1.0);
             }
         }
 
@@ -1699,7 +1801,7 @@ impl App {
                 if !drag.moved {
                     self.quick_move(b, drag.pile, drag.start);
                 } else {
-                    let held = Some((&drag.cards[..], m - drag.grab));
+                    let held = Some((&drag.cards[..], drag.held_at(m)));
                     match self.drop_target(b, &drag, m) {
                         Some(to) => {
                             let (from, start) = (drag.pile, drag.start);
@@ -1770,13 +1872,13 @@ impl App {
         let theme = b.style.theme;
         clear_background(theme.table);
         let now = get_time();
-        let (mx, my) = mouse_position();
-        let m = vec2(mx, my);
+        let m = pointer();
 
         if self.pending.is_some() {
             self.draw_header(b, m);
             let c = vec2(screen_width() / 2.0, screen_height() / 2.0);
-            b.text_centered("Shuffling for the right deal...", c.x, c.y, 24.0 * b.ui, TEXT_LIGHT);
+            let line = Area { x: 0.0, y: c.y - 20.0 * b.ui, w: screen_width(), h: 40.0 * b.ui };
+            b.text_fit("Shuffling for the right deal...", &line, 24.0 * b.ui, TEXT_LIGHT);
             let dots = ((now * 3.0) as usize) % 4;
             b.text_centered(&".".repeat(dots), c.x, c.y + 30.0 * b.ui, 24.0 * b.ui, TEXT_SOFT);
             return;
@@ -1848,7 +1950,7 @@ impl App {
 
         // Cards in the player's hand, with a shadow.
         if let Some(drag) = &self.drag {
-            let pos = m - drag.grab;
+            let pos = drag.held_at(m);
             let run_h = b.ch + (drag.cards.len() - 1) as f32 * b.step();
             card_shadow(b, pos.x, pos.y, run_h, 1.0);
             for (k, card) in drag.cards.iter().enumerate() {
@@ -1956,6 +2058,9 @@ impl App {
     fn draw_header(&self, b: &Board, m: Vec2) {
         let theme = b.style.theme;
         draw_rectangle(0.0, 0.0, screen_width(), b.header_h, theme.header);
+        if self.shows_toolbar() {
+            draw_rectangle(0.0, screen_height() - b.toolbar_h, screen_width(), b.toolbar_h, theme.header);
+        }
         let size = BUTTON_LABEL_SIZE * b.ui;
         let buttons = self.buttons(b);
         for (button, area, label) in &buttons {
@@ -2017,11 +2122,17 @@ impl App {
                 Button::Sound => draw_speaker(area, self.settings.sound, b.ui),
                 Button::Music => draw_music_note(area, self.settings.music, b.ui),
                 Button::Settings => draw_gear(area, b.ui, color),
+                Button::Stats if tall() => draw_bars(area, b.ui),
+                Button::Pause if tall() => draw_pause(area, self.paused_at.is_some(), b.ui),
                 Button::Help => {
                     b.text_centered("?", area.x + area.w / 2.0, area.y + area.h / 2.0, size * 1.15, TEXT_LIGHT)
                 }
                 _ => b.text_centered(label, area.x + area.w / 2.0, area.y + area.h / 2.0, size, text_colour),
             }
+        }
+        if tall() {
+            self.draw_phone_title(b);
+            return;
         }
         // On the right: which deal this is.
         let end = buttons.last().map(|(_, a, _)| a.x + a.w).unwrap_or(0.0);
@@ -2038,20 +2149,7 @@ impl App {
         // Before the name, whether the game can be won: a coloured dot and a word. While
         // a new position is being checked, the last answer stays, dimmed.
         let small = size * 0.9;
-        let outlook = if self.shows_outlook() {
-            match self.outlook() {
-                Some(o) => {
-                    self.last_outlook.set(Some(o));
-                    Some((o.label(), o.colour(), 1.0))
-                }
-                None => match self.last_outlook.get() {
-                    Some(o) => Some((o.label(), o.colour(), 0.45)),
-                    None => Some(("Checking", TEXT_SOFT, 0.6)),
-                },
-            }
-        } else {
-            None
-        };
+        let outlook = self.outlook_shown();
         let outlook_w = outlook.map_or(0.0, |(label, _, _)| b.text_size(label, small).width + 14.0 * b.ui);
         let gap = 18.0 * b.ui;
         let mut fits = choices.iter().find(|t| b.text_size(t, size).width + outlook_w + gap <= room);
@@ -2074,6 +2172,45 @@ impl App {
         }
     }
 
+    /// Whether the game can be won, as the header shows it: a word, its colour and how
+    /// strong that is.
+    fn outlook_shown(&self) -> Option<(&'static str, Color, f32)> {
+        if !self.shows_outlook() {
+            return None;
+        }
+        Some(match self.outlook() {
+            Some(o) => {
+                self.last_outlook.set(Some(o));
+                (o.label(), o.colour(), 1.0)
+            }
+            None => match self.last_outlook.get() {
+                Some(o) => (o.label(), o.colour(), 0.45),
+                None => ("Checking", TEXT_SOFT, 0.6),
+            },
+        })
+    }
+
+    /// At the top left of a phone's screen: which deal this is, and below it whether it can
+    /// still be won.
+    fn draw_phone_title(&self, b: &Board) {
+        let u = b.ui;
+        let name = match self.daily {
+            Some(d) => format!("Daily, {}", settings::short_date(d)),
+            None => format!("{} #{}", self.game.deck().name(), self.seed),
+        };
+        let name = if self.game.practice() { format!("Practice, {name}") } else { name };
+        let room = screen_width() - 200.0 * u;
+        let natural = b.text_size(&name, 14.0 * u).width;
+        let size = 14.0 * u * (room / natural).min(1.0);
+        let outlook = self.outlook_shown();
+        let y = if outlook.is_some() { 20.0 * u } else { 28.0 * u };
+        b.text(&name, 12.0 * u, y, size, TEXT_LIGHT);
+        if let Some((label, colour, alpha)) = outlook {
+            draw_circle(16.0 * u, 32.5 * u, 4.0 * u, with_alpha(colour, alpha));
+            b.text(label, 25.0 * u, 37.0 * u, 13.0 * u, with_alpha(colour, alpha));
+        }
+    }
+
     /// Moves, par and time, beside the boats.
     fn draw_scoreboard(&self, b: &Board) {
         let area = b.info_area();
@@ -2085,7 +2222,11 @@ impl App {
         lines.push(("Par", par));
         lines.push(("Time", format_time(self.elapsed())));
         let texts: Vec<String> = lines.iter().map(|(l, v)| format!("{} {}", l, v)).collect();
-        let mut size = (17.0 * b.ui).min(b.cw * 0.16);
+        let mut size = if tall() {
+            (15.0 * b.ui).min(area.h / (1.55 * texts.len() as f32))
+        } else {
+            (17.0 * b.ui).min(b.cw * 0.16)
+        };
         let widest = texts.iter().map(|t| b.text_size(t, size).width).fold(0.0, f32::max);
         if widest > area.w {
             size *= area.w / widest;
@@ -2115,10 +2256,23 @@ impl App {
         } else if self.stuck {
             "No moves left. Try Undo, or start a new game."
         } else if !self.sound_working && now < 12.0 {
-            "Sound isn't working on this computer. Open Stats for details."
+            "Sound isn't working on this device. Open Stats for details."
         } else {
             return;
         };
+        if tall() {
+            // In lines, so that the letters stay large enough to read.
+            let (u, size) = (b.ui, 15.0 * b.ui);
+            let lines = b.wrap(text, size, screen_width() - 48.0 * u);
+            let w = lines.iter().map(|l| b.text_size(l, size).width).fold(0.0, f32::max) + 28.0 * u;
+            let h = (lines.len() as f32 * 19.0 + 11.0) * u;
+            let (x, y) = ((screen_width() - w) / 2.0, screen_height() - b.toolbar_h - h - 6.0 * u);
+            rounded_rect(x, y, w, h, 14.0 * u, b.style.theme.panel);
+            for (i, line) in lines.iter().enumerate() {
+                b.text_centered(line, x + w / 2.0, y + (15.0 + 19.0 * i as f32) * u, size, TEXT_LIGHT);
+            }
+            return;
+        }
         let room = screen_width() - 60.0 * b.ui;
         let natural = b.text_size(text, 19.0 * b.ui).width;
         let size = 19.0 * b.ui * (room / natural).min(1.0);
@@ -2142,15 +2296,15 @@ impl App {
             20.0 * b.ui,
             TEXT_LIGHT,
         );
-        b.text_centered("Click anywhere or press P to continue", sw / 2.0, y + 136.0 * b.ui, 17.0 * b.ui, TEXT_SOFT);
+        let how = if touch() { "Tap anywhere to continue" } else { "Click anywhere or press P to continue" };
+        b.text_centered(how, sw / 2.0, y + 136.0 * b.ui, 17.0 * b.ui, TEXT_SOFT);
     }
 
     fn draw_win_panel(&self, b: &Board) {
         let (sw, sh) = (screen_width(), screen_height());
         let u = b.ui;
-        draw_rectangle(0.0, b.header_h, sw, sh - b.header_h, DIM_SCREEN);
-        let (w, h) = ((470.0 * u).min(sw - 40.0 * u), 250.0 * u);
-        let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
+        draw_rectangle(0.0, b.header_h, sw, sh - b.header_h - b.toolbar_h, DIM_SCREEN);
+        let Area { x, y, w, h } = win_panel_area(b);
         rounded_rect(x, y, w, h, 16.0 * u, b.style.theme.panel);
         let title = if self.perfect() {
             "Perfect!"
@@ -2161,7 +2315,7 @@ impl App {
         } else {
             "You won!"
         };
-        b.text_centered(title, sw / 2.0, y + 52.0 * u, 42.0 * u, HIGHLIGHT);
+        b.text_fit(title, &Area { x, y: y + 27.0 * u, w, h: 50.0 * u }, 42.0 * u, HIGHLIGHT);
         let area = |yy: f32| Area { x, y: y + yy * u - 15.0 * u, w, h: 30.0 * u };
         let name = format!("{} #{}", self.game.deck().name(), self.seed);
         b.text_fit(
@@ -2175,6 +2329,7 @@ impl App {
             Some(_) if self.perfect() => format!("{used}, the fewest this deal allows"),
             Some(par) if self.game.practice() => format!("Practice game: {used} (par is {par})"),
             None if self.game.practice() => format!("Practice game: {used}"),
+            Some(par) if touch() => format!("{used} (par is {par})"),
             Some(par) => format!("{used} (par is {par}). Press R to try for a perfect game."),
             None => used,
         };
@@ -2186,8 +2341,22 @@ impl App {
             );
         }
         b.text_fit(&line, &area(142.0), 20.0 * u, TEXT_LIGHT);
+        if touch() {
+            for (area, label) in self.win_buttons(b).iter().zip(["New game", "Play it again"]) {
+                rounded_rect(area.x, area.y, area.w, area.h, 8.0 * u, b.style.theme.button);
+                b.text_fit(label, area, 18.0 * u, TEXT_LIGHT);
+            }
+            return;
+        }
         b.text_fit("Press N for a new game, or R to replay this deal", &area(200.0), 17.0 * u, TEXT_SOFT);
     }
+}
+
+/// Where the panel after a win goes.
+fn win_panel_area(b: &Board) -> Area {
+    let (sw, sh, u) = (screen_width(), screen_height(), b.ui);
+    let (w, h) = ((470.0 * u).min(sw - if touch() { 24.0 } else { 40.0 } * u), 250.0 * u);
+    Area { x: (sw - w) / 2.0, y: (sh - h) / 2.0, w, h }
 }
 
 /// Where cards start when they're dealt: face down, just below the window.
@@ -2238,7 +2407,8 @@ async fn main() {
         let blank = Capsize::new(s.deck, 1);
         let b = Board::new(&font, &blank, style(&s));
         clear_background(Theme::new(s.table).table);
-        b.text_centered("Shuffling the deck...", screen_width() / 2.0, screen_height() / 2.0, 26.0 * b.ui, TEXT_LIGHT);
+        let line = Area { x: 0.0, y: screen_height() / 2.0 - 20.0 * b.ui, w: screen_width(), h: 40.0 * b.ui };
+        b.text_fit("Shuffling the deck...", &line, 26.0 * b.ui, TEXT_LIGHT);
         next_frame().await;
     }
     let mut sounds = Sounds::load().await;
@@ -2255,6 +2425,8 @@ async fn main() {
         // The game may have changed (a new deal or game): draw with a fresh layout.
         let board = Board::new(&font, &app.game, app.style());
         app.draw(&board);
+        #[cfg(target_os = "android")]
+        android::set_can_go_back(app.can_go_back());
         sounds.update_music(app.settings.music, app.settings.music_volume).await;
         next_frame().await;
     }

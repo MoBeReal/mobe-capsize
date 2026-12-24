@@ -534,6 +534,26 @@ pub fn draw_gear(area: &Area, u: f32, hole: Color) {
     draw_circle(cx, cy, 3.0 * u, hole);
 }
 
+/// Three bars, for the Statistics button on a phone.
+pub fn draw_bars(area: &Area, u: f32) {
+    let c = area.centre();
+    for (i, h) in [8.0, 13.0, 18.0].into_iter().enumerate() {
+        draw_rectangle(c.x + (i as f32 * 7.0 - 9.5) * u, c.y + (9.0 - h) * u, 5.0 * u, h * u, TEXT_LIGHT);
+    }
+}
+
+/// Pause, or play while the game is paused, for the button on a phone.
+pub fn draw_pause(area: &Area, paused: bool, u: f32) {
+    let c = area.centre();
+    if paused {
+        draw_triangle(c + vec2(-6.0, -9.0) * u, c + vec2(-6.0, 9.0) * u, c + vec2(9.0, 0.0) * u, TEXT_LIGHT);
+    } else {
+        for x in [-7.0, 2.0] {
+            draw_rectangle(c.x + x * u, c.y - 8.5 * u, 5.0 * u, 17.0 * u, TEXT_LIGHT);
+        }
+    }
+}
+
 /// A bright colour from a hue going round the colour wheel (0 to 1: red, yellow, green,
 /// cyan, blue, magenta and back to red).
 pub fn hue_colour(hue: f32) -> Color {
