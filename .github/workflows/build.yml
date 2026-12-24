@@ -2,8 +2,7 @@
 # When a version tag such as v0.4.0 is pushed, it also publishes a GitHub release
 # with the .exe and the .apk attached.
 #
-# The app is signed with the key in the repository secret ANDROID_KEY (see
-# android/make-key.ps1). Without it, the app gets a throwaway key: fine for trying
+# The app is signed with the key in the repository secret ANDROID_KEY. Without it, the app gets a throwaway key: fine for trying
 # it out, but it isn't added to releases.
 
 name: Build
