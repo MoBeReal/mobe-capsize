@@ -22,7 +22,7 @@ On a phone, tap a card to send it to the best place, or drag it. Tap the arrows 
 cargo run --release
 ```
 
-The program is written to `target\release\mobe-capsize.exe`. It's a single file that needs nothing else. The first build needs an internet connection.
+On Windows, the program is written to `target\release\mobe-capsize.exe`. It's a single file that needs nothing else. The first build needs an internet connection.
 
 - `cargo run --release -- --seed 2026` replays a deal, with the last deck you played.
 - `cargo test` runs the tests.
@@ -58,7 +58,7 @@ There are two decks: **Short** (ace to 9, seven columns) and **Full** (52 cards,
 
 The header shows whether the cards in front of you can still be won. If a move loses the win, the Undo button lights up. To play without knowing, turn off **Show if winnable** in Settings. Following the hints always wins with the fewest flips still possible; in a lost position, Hint says how many Undos take you back.
 
-The game in progress, settings and statistics are kept in `%APPDATA%\MoBe Capsize`. Set `CAPSIZE_DIR` to use another folder.
+The game in progress, settings and statistics are kept in `%APPDATA%\MoBe Capsize` on Windows, and in the app's own storage on Android. On a computer, set `CAPSIZE_DIR` to use another folder.
 
 ## The solver
 
@@ -75,6 +75,7 @@ The game is small enough to settle completely, so "Winnable", "Can't be won" and
 - `src/panels.rs`, `src/settings.rs`: the panels; settings and statistics.
 - `src/effects.rs`, `src/sound.rs`: particles, the win cascade, music and sounds.
 - `src/icon.rs`, `build.rs`: the icon.
+- `src/android.rs`, `android/`: the Android app: its small Java part, and the script that builds it.
 - `assets/`: the fonts (DejaVu Sans Bold; Lilita One and Nunito Sans for the "How to play" page) and their licences.
 
 ## License

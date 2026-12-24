@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Android app: android/MoBeCapsize.apk, for 64-bit ARM phones with Android 8 or
-# later. GitHub runs this (.github/workflows/android.yml). It needs Rust with the
+# later. GitHub runs this (.github/workflows/build.yml). It needs Rust with the
 # aarch64-linux-android target, Java 17, and the Android SDK (ANDROID_HOME) with an NDK
 # (ANDROID_NDK_HOME).
 #
