@@ -1,0 +1,72 @@
+# MoBe Capsize
+
+A solitaire for Windows, written in Rust, where you can turn whole columns of cards upside down. The rules were found by a computer search through 13,620 solitaire rule sets. The look, sounds and most of the window code come from [MoBe Solitaire](https://github.com/MoBeReal/mobe-solitaire).
+
+![A short-deck deal in MoBe Capsize, with one boat already capsized](docs/screenshot.png)
+
+## Download
+
+Get the latest `MoBeCapsize-…-windows-x64.exe` from [Releases](https://github.com/MoBeReal/mobe-capsize/releases). There's nothing to install: put it anywhere and double-click it. Windows may warn about an unknown publisher the first time, because the program isn't digitally signed: choose **More info**, then **Run anyway**.
+
+## Build it yourself
+
+```
+cargo run --release
+```
+
+The program is written to `target\release\mobe-capsize.exe`. It's a single file that needs nothing else. The first build needs an internet connection.
+
+- `cargo run --release -- --seed 2026` replays a deal, with the last deck you played.
+- `cargo test` runs the tests.
+
+On Linux, install the ALSA development package first (`libasound2-dev` on Ubuntu).
+
+## Rules
+
+- Every card is face up. Only the card at the front of a column can move.
+- It goes on the next card **up or down in the same suit** (6♥ on 5♥ or 7♥), or into an empty column.
+- **Four times per deal you can turn a whole column over**, so that its buried end comes to the front. Each flip capsizes one of your four boats.
+- Foundations build from the ace up, by suit. Cards go there by themselves as soon as they can, which never costs you the win.
+- **Par** is the fewest flips that can win the deal. Win at par for a perfect game.
+
+There are two decks: **Short** (ace to 9, seven columns) and **Full** (52 cards, ten columns). Pick a level under **Game**: Calm deals need 1 flip, Choppy 2, Rough 3 and Storm all 4. **Any** is a deal of any kind that can be won. The **daily challenge** is a Choppy short deal, the same for everyone.
+
+**Practice mode** (under **Game**) gives you unlimited flips. You can turn it on in the middle of a game, for example when you've run out; Undo takes that back. Practice games don't count as wins, and the daily challenge always starts with four flips.
+
+## Controls
+
+| Action | Mouse | Keyboard |
+|---|---|---|
+| Move a card | Drag it, or click it to send it to the best place | Arrows, then Enter or Space to pick up and put down |
+| Turn a column over | Click the arrows above it, or right-click the column | F (the column in focus, or under the mouse) |
+| Undo, redo | **Undo**, **Redo** (unlimited) | U or Ctrl+Z, Y or Ctrl+Y |
+| Hint | **Hint** | H |
+| Send cards home (with auto-move off) | **Auto** | A |
+| New game, restart deal | **Game** | N, R |
+| Pause, music, sound effects | Buttons at the top | P, M, S |
+| How to play, and how the game was found | **?** | F1 (Esc goes back) |
+
+The header shows whether the cards in front of you can still be won. If a move loses the win, the Undo button lights up. To play without knowing, turn off **Show if winnable** in Settings. Following the hints always wins with the fewest flips still possible; in a lost position, Hint says how many Undos take you back.
+
+The game in progress, settings and statistics are kept in `%APPDATA%\MoBe Capsize`. Set `CAPSIZE_DIR` to use another folder.
+
+## The solver
+
+The game is small enough to settle completely, so "Winnable", "Can't be won" and par are exact answers rather than estimates. A test compares the solver with a plain search that tries every move.
+
+## Code
+
+- `src/game.rs`: the rules, table layout and saved games.
+- `src/solver.rs`: par, hints, and finding deals of each level.
+- `src/main.rs`: the window: input, animation and drawing the table.
+- `src/board.rs`: card sizes and positions.
+- `src/draw.rs`, `src/cards.rs`: cards, boats and icons, all drawn from shapes.
+- `src/guide.rs`: the "How to play" page, styled like the web version.
+- `src/panels.rs`, `src/settings.rs`: the panels; settings and statistics.
+- `src/effects.rs`, `src/sound.rs`: particles, the win cascade, music and sounds.
+- `src/icon.rs`, `build.rs`: the icon.
+- `assets/`: the fonts (DejaVu Sans Bold; Lilita One and Nunito Sans for the "How to play" page) and their licences.
+
+## License
+
+[MIT](LICENSE). The bundled fonts have their own licences, in `assets/`.
