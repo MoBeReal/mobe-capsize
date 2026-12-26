@@ -125,6 +125,116 @@ pub fn daily_deal(date: u32) -> (u64, Option<u8>) {
 }
 
 // ---------------------------------------------------------------------------
+// Looking back over a game
+// ---------------------------------------------------------------------------
+
+/// What a move cost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cost {
+    /// The deal could still be won, but only with this many more flips than before.
+    Flips(u32),
+    /// The deal could be won before this move, and not after it.
+    Win,
+}
+
+/// A move that made things worse.
+#[derive(Clone, Debug)]
+pub struct Slip {
+    /// Which position it was made from.
+    pub step: usize,
+    pub cost: Cost,
+    /// A move that would have cost nothing.
+    pub better: Option<GMove>,
+}
+
+/// The solver's verdict on a game.
+#[derive(Clone, Debug, Default)]
+pub struct Review {
+    pub slips: Vec<Slip>,
+    /// Every position of a win with the fewest flips, from the start of the deal.
+    pub best: Option<Vec<Capsize>>,
+    /// Whether the last position can still be won (or is).
+    pub winnable: bool,
+}
+
+/// The fewest flips a game will have used by the time it's won.
+#[derive(Clone, Copy, PartialEq)]
+enum Total {
+    Flips(u32),
+    Never,
+    Unknown,
+}
+
+/// Look back over a game, given every position in order. None if `stop` was set.
+pub fn review(line: &[Capsize], stop: &AtomicBool) -> Option<Review> {
+    let mut out = Review::default();
+    let mut plan: Option<Plan> = None;
+    let mut last: Option<(Total, bool)> = None;
+    for (i, game) in line.iter().enumerate() {
+        let before = plan.take();
+        let total = match last {
+            // Following the plan, or already lost: nothing has changed.
+            Some((t, _)) if before.as_ref().is_some_and(|p| p.next(game).is_some()) => {
+                plan = before.clone();
+                t
+            }
+            Some((Total::Never, practice)) if practice == game.practice() => Total::Never,
+            _ if game.is_won() => Total::Flips(game.flips_used()),
+            _ => match Plan::search_until(game, stop) {
+                Search::Win(p) => {
+                    // Past that many flips, practice plans are no longer the shortest.
+                    let exact = !game.practice() || p.flips() <= PRACTICE_FLIPS as u32;
+                    let total = if exact { Total::Flips(game.flips_used() + p.flips()) } else { Total::Unknown };
+                    plan = Some(p);
+                    total
+                }
+                Search::NoWin => Total::Never,
+                Search::GaveUp => Total::Unknown,
+            },
+        };
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let cost = match (last.map(|l| l.0), total) {
+            (Some(Total::Flips(a)), Total::Flips(b)) if b > a => Some(Cost::Flips(b - a)),
+            (Some(Total::Flips(_) | Total::Unknown), Total::Never) => Some(Cost::Win),
+            _ => None,
+        };
+        if let Some(cost) = cost {
+            let better = before.and_then(|p| p.next(&line[i - 1]));
+            out.slips.push(Slip { step: i - 1, cost, better });
+        }
+        out.winnable = matches!(total, Total::Flips(_)) || plan.is_some();
+        last = Some((total, game.practice()));
+    }
+    out.best = line.first().and_then(best_line);
+    Some(out)
+}
+
+/// Every position of a win with the fewest flips from here, with cards going home as soon
+/// as they can.
+pub fn best_line(start: &Capsize) -> Option<Vec<Capsize>> {
+    // Four flips if that's enough, also for a practice game.
+    let mut real = start.clone();
+    real.set_practice(false);
+    let (mut game, plan) = match Plan::search(&real) {
+        Search::Win(plan) => (real, plan),
+        _ if start.practice() => match Plan::search(start) {
+            Search::Win(plan) => (start.clone(), plan),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut line = vec![game.clone()];
+    while !game.is_won() {
+        game.apply(plan.next(&game)?).ok()?;
+        game.auto_all();
+        line.push(game.clone());
+    }
+    Some(line)
+}
+
+// ---------------------------------------------------------------------------
 // The search
 // ---------------------------------------------------------------------------
 
@@ -493,5 +603,71 @@ mod tests {
                 assert_eq!(fits(&x, &y), card_fits(3 << 4 | a, 3 << 4 | b));
             }
         }
+    }
+
+    fn look_back(line: &[Capsize]) -> Review {
+        review(line, &AtomicBool::new(false)).expect("it wasn't stopped")
+    }
+
+    #[test]
+    fn the_best_line_has_no_slips() {
+        for deck in Deck::ALL {
+            for seed in 0..25 {
+                let start = Capsize::new(deck, seed);
+                let Some(line) = best_line(&start) else { continue };
+                let end = line.last().unwrap();
+                assert!(end.is_won());
+                assert_eq!(Some(end.flips_used() as u8), par(&start));
+                let review = look_back(&line);
+                assert!(review.slips.is_empty(), "{deck:?} #{seed}: {:?}", review.slips);
+                assert!(review.winnable);
+            }
+        }
+    }
+
+    /// The costs of the slips add up to exactly how far the game ended above par, and a
+    /// better move really costs nothing.
+    #[test]
+    fn slips_account_for_every_extra_flip() {
+        let (mut extra, mut lost) = (0, 0);
+        for seed in 0..60 {
+            let mut g = Capsize::new(Deck::Short, seed);
+            g.auto_all();
+            let Some(par) = par(&g) else { continue };
+            let mut rng = crate::Rng::new(seed);
+            let mut line = vec![g.clone()];
+            for _ in 0..12 {
+                let moves = g.legal_moves();
+                if g.is_won() || moves.is_empty() {
+                    break;
+                }
+                g.apply(moves[rng.below(moves.len())]).unwrap();
+                g.auto_all();
+                line.push(g.clone());
+            }
+            let review = look_back(&line);
+            let needed = |g: &Capsize| match Plan::search(g) {
+                Search::Win(p) => Some(g.flips_used() + p.flips()),
+                _ => None,
+            };
+            let flips: u32 = review.slips.iter().map(|s| if let Cost::Flips(n) = s.cost { n } else { 0 }).sum();
+            let last = needed(&g);
+            assert_eq!(review.winnable, last.is_some(), "#{seed}");
+            assert_eq!(review.slips.iter().any(|s| s.cost == Cost::Win), last.is_none(), "#{seed}");
+            if let Some(last) = last {
+                assert_eq!(flips, last - par as u32, "#{seed}");
+            }
+            for slip in &review.slips {
+                let from = &line[slip.step];
+                assert_ne!(needed(from), needed(&line[slip.step + 1]));
+                let mut better = from.clone();
+                better.apply(slip.better.expect("there is a better move")).unwrap();
+                better.auto_all();
+                assert_eq!(needed(from), needed(&better), "#{seed}");
+            }
+            extra += (flips > 0) as u32;
+            lost += last.is_none() as u32;
+        }
+        assert!(extra > 5 && lost > 5, "only {extra} with extra flips and {lost} lost");
     }
 }

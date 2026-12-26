@@ -111,7 +111,7 @@ fn header_natural_width(font: &Font) -> f32 {
 pub fn ui_scale(font: &Font, large: bool) -> f32 {
     let base = if touch() { screen_width().min(screen_height()) / 360.0 } else { 1.0 };
     if tall() {
-        return (base * if large { 1.1 } else { 1.0 }).min(screen_height() / 610.0);
+        return (base * if large { 1.1 } else { 1.0 }).min(screen_height() / 630.0);
     }
     let wanted: f32 = base * if large { 1.2 } else { 1.0 };
     let fit_width = screen_width() / header_natural_width(font);

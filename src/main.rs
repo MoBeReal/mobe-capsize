@@ -6,7 +6,7 @@
 //! column (or right-click the column) to turn it over.
 //! Keys: arrows to choose a card, Enter or Space to pick it up and put it down, F flip a
 //! column, U or Ctrl+Z undo, Y or Ctrl+Y redo, H hint, A auto, N new game, R restart,
-//! P pause, M music, S sound effects, F1 how to play, Esc close a panel or let go of a card.
+//! V look back over the game, P pause, M music, S sound effects, F1 how to play, Esc close a panel or let go of a card.
 //!
 //! It is also an Android app (see the android folder): there, a finger does what the mouse
 //! does, and an upright screen has its own arrangement (`tall` in src/board.rs).
@@ -23,6 +23,8 @@ mod effects;
 mod guide;
 mod icon;
 mod panels;
+mod review;
+mod saved;
 mod settings;
 mod sound;
 
@@ -30,8 +32,10 @@ use board::{pointer, tall, touch, Area, Board, Key, Placed, BUTTON_LABEL_SIZE, H
 use draw::*;
 use effects::{Cascade, CascadeState, Effect, Fx, Particles, Sounds};
 use macroquad::prelude::*;
-use mobe_capsize::game::{flips_text, Capsize, Deck, GMove, PileKind, Saved, FLIPS};
+use mobe_capsize::game::{flips_text, move_between, Capsize, Deck, GMove, Level, PileKind, FLIPS};
 use mobe_capsize::{solver, Card, SUITS};
+use panels::Action;
+use saved::SavedGame;
 use settings::{Animations, Settings, Stats};
 use sound::Sfx;
 use std::collections::{HashMap, HashSet};
@@ -303,6 +307,30 @@ pub enum Panel {
     Settings,
     Stats,
     Rules,
+    /// The first time the game is opened.
+    Welcome,
+    /// "Leave this game?", before another one replaces it.
+    Leave,
+    /// Play a deal by its number.
+    Number,
+    /// The daily challenges of a month.
+    Calendar,
+    /// Looking back over the game.
+    Review,
+}
+
+/// A game to start.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Next {
+    /// A new deal of the chosen deck and level.
+    Deal,
+    /// The same, after choosing another deck or level.
+    Deck(Deck),
+    Level(Level),
+    Daily(u32),
+    Number(Deck, u64),
+    /// The guided first game.
+    Lesson,
 }
 
 /// Cards the player has picked up with the mouse.
@@ -368,7 +396,10 @@ impl Drop for Planner {
 
 /// A deal being looked for in the background.
 struct Pending {
+    deck: Deck,
     daily: Option<u32>,
+    /// Its number was given, so it may be a deal that can't be won.
+    chosen: bool,
     rx: std::sync::mpsc::Receiver<(u64, Option<u8>)>, // the deal's number and its par
 }
 
@@ -383,7 +414,10 @@ pub struct App {
     par: Option<u8>,              // the fewest flips that win this deal (None: it can't be won)
     boats: [f32; FLIPS as usize], // how far over each boat is: 0 afloat, 1 capsized
     turning: Option<usize>,       // the column being turned over by the current change
-    daily: Option<u32>,           // the date, when this is the daily challenge
+    daily: Option<u32>,           // the date, when this is a daily challenge
+    late: bool,                   // ... started after its own day
+    lesson: bool,                 // the guided first game
+    hints: u32,                   // hints shown in this game
     drag: Option<Drag>,
     anims: Vec<Anim>,
     cascade: CascadeState,
@@ -425,7 +459,14 @@ pub struct App {
     panel: Panel,
     guide: guide::Guide,
     confirm_reset: bool,
-    slider: Option<panels::Action>,
+    slider: Option<Action>,
+    /// The game to start if the player agrees to leave this one.
+    next: Option<Next>,
+    number: String, // the deal number being typed
+    number_deck: Deck,
+    month: u32, // the month shown in the calendar, as its first day
+    review: Option<review::Report>,
+    viewer: Option<review::Viewer>,
     focus: Option<(usize, usize)>,    // keyboard: the pile and card in focus
     selected: Option<(usize, usize)>, // keyboard: cards picked up
     keyboard: bool,                   // show the keyboard focus
@@ -438,7 +479,9 @@ impl App {
     fn new(b: &Board, seed: Option<u64>) -> App {
         let (settings, stats) = settings::load();
         let game = Capsize::new(settings.deck, 1);
+        let first_time = settings::first_time();
         let mut app = App {
+            number_deck: settings.deck,
             settings,
             stats,
             initial: game.clone(),
@@ -450,6 +493,9 @@ impl App {
             boats: [0.0; FLIPS as usize],
             turning: None,
             daily: None,
+            late: false,
+            lesson: false,
+            hints: 0,
             drag: None,
             anims: Vec::new(),
             cascade: CascadeState::NotStarted,
@@ -481,6 +527,11 @@ impl App {
             guide: guide::Guide::new(),
             confirm_reset: false,
             slider: None,
+            next: None,
+            number: String::new(),
+            month: settings::month_start(settings::today()),
+            review: None,
+            viewer: None,
             focus: None,
             selected: None,
             keyboard: false,
@@ -488,8 +539,13 @@ impl App {
             sound_status: String::new(),
             pending: None,
         };
-        if seed.is_some() || !app.resume(b) {
-            app.new_game(b, seed, None);
+        if let Some(seed) = seed {
+            app.start(b, Next::Number(app.settings.deck, seed));
+        } else if first_time {
+            app.start(b, Next::Lesson);
+            app.panel = Panel::Welcome;
+        } else if !app.resume(b) {
+            app.start(b, Next::Deal);
         }
         app
     }
@@ -531,34 +587,68 @@ impl App {
 
     // ----- Starting, saving and resuming games -------------------------------
 
-    /// Start a new game: the given deal, the daily challenge, or a new deal of the chosen
-    /// deck and level, which is looked for in the background.
-    fn new_game(&mut self, b: &Board, seed: Option<u64>, daily: Option<u32>) {
+    /// Start another game, but ask first if that would throw away one in progress.
+    fn ask_to_start(&mut self, b: &Board, next: Next) {
+        if self.in_progress() {
+            self.next = Some(next);
+            self.panel = Panel::Leave;
+        } else {
+            self.start(b, next);
+        }
+    }
+
+    /// Whether there is something to lose: moves made, or a game that would count as lost.
+    fn in_progress(&self) -> bool {
+        !self.lesson && !self.game.is_won() && (self.game.moves() > 0 || self.at_stake())
+    }
+
+    /// Whether leaving this game now counts as a loss.
+    fn at_stake(&self) -> bool {
+        self.counted && !self.recorded
+    }
+
+    /// Start a game. Its deal is looked for in the background.
+    fn start(&mut self, b: &Board, next: Next) {
         self.record_abandoned();
         self.panel = Panel::None;
-        let deck = self.settings.deck;
-        if let Some(seed) = seed {
-            let par = solver::par(&Capsize::new(deck, seed));
-            self.deal(b, deck, seed, par, None);
-            return;
-        }
-        if daily.is_some() && self.settings.practice {
+        self.next = None;
+        match next {
+            Next::Deck(d) => self.settings.deck = d,
+            Next::Level(l) => self.settings.level = l,
             // The daily challenge is always for real.
-            self.settings.practice = false;
-            self.save_settings();
+            Next::Daily(_) => self.settings.practice = false,
+            Next::Lesson => {
+                self.lay_out(b, Capsize::lesson(), 0, None, None, true);
+                return;
+            }
+            Next::Deal | Next::Number(..) => {}
         }
-        let (level, start) = (self.settings.level, new_seed());
+        self.save_settings();
+        let (level, first) = (self.settings.level, new_seed());
+        let (deck, daily) = match next {
+            Next::Daily(date) => (Deck::Short, Some(date)), // always the short deck
+            Next::Number(deck, _) => (deck, None),
+            _ => (self.settings.deck, None),
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(match daily {
-                Some(date) => solver::daily_deal(date),
-                None => solver::find_deal(deck, level, start),
+            let _ = tx.send(match next {
+                Next::Daily(date) => solver::daily_deal(date),
+                Next::Number(deck, seed) => (seed, solver::par(&Capsize::new(deck, seed))),
+                _ => solver::find_deal(deck, level, first),
             });
         });
-        self.pending = Some(Pending { daily, rx });
+        self.pending = Some(Pending { deck, daily, chosen: matches!(next, Next::Number(..)), rx });
     }
 
     fn deal(&mut self, b: &Board, deck: Deck, seed: u64, par: Option<u8>, daily: Option<u32>) {
+        let mut game = Capsize::new(deck, seed);
+        game.set_practice(self.settings.practice);
+        self.lay_out(b, game, seed, par, daily, false);
+    }
+
+    /// Put a new game on the table.
+    fn lay_out(&mut self, b: &Board, game: Capsize, seed: u64, par: Option<u8>, daily: Option<u32>, lesson: bool) {
         self.plan = None;
         self.planner = None;
         self.hint_waiting = false;
@@ -570,8 +660,12 @@ impl App {
         self.seed = seed;
         self.par = par;
         self.daily = daily;
-        self.game = Capsize::new(deck, seed);
-        self.game.set_practice(self.settings.practice);
+        self.late = daily.is_some_and(|d| d != settings::today());
+        self.lesson = lesson;
+        self.hints = 0;
+        self.review = None;
+        self.viewer = None;
+        self.game = game;
         if self.settings.auto_move {
             let b = Board::new(b.font, &self.game, self.style());
             self.send_home(&b);
@@ -608,34 +702,47 @@ impl App {
             settings::clear_game();
             return;
         }
-        let text = format!(
-            "seed={}\nelapsed={}\ncounted={}\ndaily={}\n{}---initial---\n{}",
-            self.seed,
-            self.elapsed(),
-            self.counted as u8,
-            self.daily.unwrap_or(0),
-            self.game.save_text(),
-            self.initial.save_text()
-        );
-        settings::save_game(&text);
+        let saved = SavedGame {
+            game: self.game.clone(),
+            initial: self.initial.clone(),
+            history: self.history.clone(),
+            redo: self.redo.clone(),
+            seed: self.seed,
+            elapsed: self.elapsed(),
+            counted: self.counted,
+            recorded: self.recorded,
+            perfected: self.perfected,
+            hints: self.hints,
+            daily: self.daily,
+            late: self.late,
+            lesson: self.lesson,
+        };
+        settings::save_game(&saved.to_text());
     }
 
     /// Pick up the game from last time, if there is one.
     fn resume(&mut self, b: &Board) -> bool {
-        let Some(text) = settings::load_game() else { return false };
-        let (current, initial) = text.split_once("---initial---").unwrap_or((&text, ""));
-        let (Some(game), Some(head)) = (Capsize::load_text(current), Saved::parse(current)) else { return false };
-        if game.is_won() {
+        let Some(saved) = settings::load_game().and_then(|text| SavedGame::from_text(&text)) else { return false };
+        if saved.game.is_won() {
             return false;
         }
-        self.initial = Capsize::load_text(initial).filter(|g| g.deck() == game.deck()).unwrap_or_else(|| game.clone());
-        self.par = solver::par(&self.initial);
-        self.game = game;
-        self.seed = head.num("seed").unwrap_or(0);
-        self.daily = head.num::<u32>("daily").filter(|d| *d > 0);
-        self.counted = head.num::<u8>("counted") == Some(1);
-        let elapsed: f64 = head.num("elapsed").unwrap_or(0.0);
-        self.started_at = (self.game.moves() > 0).then(|| get_time() - elapsed);
+        self.par = if saved.lesson { None } else { solver::par(&saved.initial) };
+        self.started_at = (saved.game.moves() > 0 || saved.elapsed > 0).then(|| get_time() - saved.elapsed as f64);
+        SavedGame {
+            game: self.game,
+            initial: self.initial,
+            history: self.history,
+            redo: self.redo,
+            seed: self.seed,
+            elapsed: _,
+            counted: self.counted,
+            recorded: self.recorded,
+            perfected: self.perfected,
+            hints: self.hints,
+            daily: self.daily,
+            late: self.late,
+            lesson: self.lesson,
+        } = saved;
         self.stuck = self.game.is_stuck();
         let b = Board::new(b.font, &self.game, self.style());
         let placed = b.placements(&self.game);
@@ -647,14 +754,25 @@ impl App {
 
     /// A game that was started but not won counts as a loss.
     fn record_abandoned(&mut self) {
-        if self.counted && !self.recorded {
+        if self.at_stake() {
             self.stats.game(self.game.deck()).streak = 0;
             self.save_settings();
         }
     }
 
+    /// This game counts as played, from the first move on.
+    fn count_as_played(&mut self) {
+        self.counted = true;
+        let par = self.par;
+        let g = self.stats.game(self.game.deck());
+        g.played += 1;
+        if let Some(level) = g.level(par) {
+            level.played += 1;
+        }
+    }
+
     fn record_win(&mut self) {
-        if self.game.practice() {
+        if self.game.practice() || self.lesson {
             return;
         }
         if self.recorded {
@@ -671,11 +789,10 @@ impl App {
         let v = self.game.deck();
         let moves = self.game.moves();
         if !self.counted {
-            self.counted = true;
-            self.stats.game(v).played += 1;
+            self.count_as_played();
         }
         self.perfected = self.perfect();
-        let perfect = self.perfected as u32;
+        let (perfect, no_hints, par) = (self.perfected as u32, (self.hints == 0) as u32, self.par);
         let g = self.stats.game(v);
         g.won += 1;
         g.streak += 1;
@@ -683,15 +800,12 @@ impl App {
         g.best_time = Some(g.best_time.map_or(secs, |b| b.min(secs)));
         g.best_moves = Some(g.best_moves.map_or(moves, |b| b.min(moves)));
         g.perfect += perfect;
+        g.no_hints += no_hints;
+        if let Some(level) = g.level(par) {
+            level.won += 1;
+        }
         if let Some(date) = self.daily {
-            let st = &mut self.stats;
-            if st.daily_last != date {
-                let yesterday = settings::from_days(settings::to_days(date) - 1);
-                st.daily_streak = if st.daily_last == yesterday { st.daily_streak + 1 } else { 1 };
-                st.daily_best = st.daily_best.max(st.daily_streak);
-                st.daily_wins += 1;
-                st.daily_last = date;
-            }
+            self.stats.win_daily(date, self.late);
         }
         self.save_settings();
         settings::clear_game();
@@ -709,9 +823,8 @@ impl App {
             if self.started_at.is_none() {
                 self.started_at = Some(get_time());
             }
-            if !self.counted && !self.game.practice() {
-                self.counted = true;
-                self.stats.game(self.game.deck()).played += 1;
+            if !self.counted && !self.game.practice() && !self.lesson {
+                self.count_as_played();
                 self.save_settings();
             }
         }
@@ -921,9 +1034,14 @@ impl App {
         }
         let snapshot = self.game.clone();
         let was_winnable = self.shows_outlook() && self.outlook() == Some(Outlook::Winnable);
-        let ok = match change(&mut self.game) {
+        let mut changed = change(&mut self.game);
+        if self.lesson && changed.is_ok() && !snapshot.lesson_allows(&self.game) {
+            self.game = snapshot.clone();
+            changed = Err("That works in a real game. For now, follow the yellow outline.".into());
+        }
+        let ok = match changed {
             Ok(()) => {
-                if self.settings.auto_move || matches!(order, Order::Home) {
+                if self.settings.auto_move || self.lesson || matches!(order, Order::Home) {
                     self.send_home(b);
                 }
                 self.history.push(snapshot);
@@ -996,13 +1114,14 @@ impl App {
         }
         let before = self.visual_placements(b);
         let mut start = self.initial.clone();
-        start.set_practice(self.settings.practice);
+        start.set_practice(self.settings.practice && !self.lesson);
         self.history.push(std::mem::replace(&mut self.game, start));
         self.redo.clear();
         if self.won_at.take().is_some() {
             // Another go after a win starts the clock again.
             self.started_at = None;
             self.paused_total = 0.0;
+            self.hints = 0;
         }
         self.cascade = CascadeState::NotStarted;
         self.after_change();
@@ -1048,7 +1167,7 @@ impl App {
     fn set_practice(&mut self, on: bool) {
         self.settings.practice = on;
         self.save_settings();
-        if self.game.is_won() || self.game.practice() == on {
+        if self.game.is_won() || self.game.practice() == on || self.lesson {
             self.say(if on { "Practice mode on." } else { "Practice mode off." });
         } else if self.game.moves() == 0 {
             // Nothing played yet: simply switch this deal over.
@@ -1082,8 +1201,8 @@ impl App {
     }
 
     fn show_hint(&mut self) {
-        if self.game.is_won() {
-            return;
+        if self.game.is_won() || self.lesson {
+            return; // the guided game always shows the next move
         }
         match self.outlook() {
             Some(Outlook::NoWin) => {
@@ -1091,6 +1210,10 @@ impl App {
                 self.say(match self.undos_to_a_win() {
                     Some(1) => "This can't be won any more. Undo once to go back to where it could.".to_string(),
                     Some(n) => format!("This can't be won any more. Undo {n} times to go back to where it could."),
+                    // The moves up to here weren't kept, but the deal itself was fine.
+                    None if solver::winnable(&self.initial) => {
+                        "This can't be won any more. Restart the deal (under Game) to try again.".to_string()
+                    }
                     None if self.game.practice() => "This can't be won, even with unlimited flips.".to_string(),
                     None => {
                         "This deal can't be won with four flips. Practice mode (under Game) has no limit.".to_string()
@@ -1100,6 +1223,11 @@ impl App {
             Some(Outlook::Unclear) => self.say("The solver couldn't settle this position."),
             _ => match self.plan.as_ref().and_then(|p| p.next(&self.game)) {
                 Some(m) => {
+                    let shown = |(old, at): &(GMove, f64)| *old == m && get_time() - at < HINT_TIME;
+                    if !self.hint.as_ref().is_some_and(shown) {
+                        self.hints += 1; // asking again while it still shows doesn't count
+                        self.save_current();
+                    }
                     self.hint = Some((m, get_time()));
                     self.sfx(Sfx::Hint, 0.9);
                     self.message.clear();
@@ -1171,7 +1299,7 @@ impl App {
 
     /// Whether the header shows if the game can be won (until it's won).
     fn shows_outlook(&self) -> bool {
-        self.settings.show_winnable && !self.game.is_won()
+        self.settings.show_winnable && !self.game.is_won() && self.viewer.is_none()
     }
 
     /// Keep a check running for the current position until its answer is known.
@@ -1275,6 +1403,9 @@ impl App {
         if self.paused_at.is_some() && button != Button::Pause {
             self.toggle_pause();
         }
+        if let (Some(_), false) = (&self.viewer, matches!(button, Button::Music | Button::Sound)) {
+            return;
+        }
         let toggle = |p: Panel, current: Panel| if current == p { Panel::None } else { p };
         match button {
             Button::Game => self.panel = toggle(Panel::Game, self.panel),
@@ -1306,9 +1437,15 @@ impl App {
     // ----- Finding things under the mouse ----------------------------------
 
     fn buttons(&self, b: &Board) -> Vec<(Button, Area, String)> {
-        if tall() {
-            return self.phone_buttons(b);
+        let mut buttons = if tall() { self.phone_buttons(b) } else { self.header_buttons(b) };
+        if self.viewer.is_some() {
+            // Only the sound: the rest is about the game being played.
+            buttons.retain(|(button, _, _)| matches!(button, Button::Music | Button::Sound));
         }
+        buttons
+    }
+
+    fn header_buttons(&self, b: &Board) -> Vec<(Button, Area, String)> {
         let size = BUTTON_LABEL_SIZE * b.ui;
         let mut x = 10.0 * b.ui;
         let mut out = Vec::new();
@@ -1357,12 +1494,40 @@ impl App {
         tall() && self.panel == Panel::None && self.paused_at.is_none()
     }
 
-    /// The two buttons on the panel after a win, for fingers: a new game, and this one again.
-    fn win_buttons(&self, b: &Board) -> [Area; 2] {
+    /// The buttons on the panel after a win, with their keys where there is a keyboard.
+    fn win_buttons(&self, b: &Board) -> Vec<(Action, Area, String)> {
+        let items = if self.lesson {
+            [
+                (Action::Level(Level::Par(1)), "Play a calm deal", ""),
+                (Action::NewGame, "New game", "N"),
+                (Action::Rules, "How to play", "F1"),
+                (Action::Restart, "Once more", "R"),
+            ]
+        } else {
+            [
+                (Action::NewGame, "New game", "N"),
+                (Action::Restart, "Play it again", "R"),
+                (Action::Review, "Review", "V"),
+                (Action::CopyResult, "Copy result", "C"),
+            ]
+        };
         let (u, panel) = (b.ui, win_panel_area(b));
         let gap = 10.0 * u;
-        let w = (panel.w - 3.0 * gap) / 2.0;
-        [0.0, 1.0].map(|i| Area { x: panel.x + gap + i * (w + gap), y: panel.y + panel.h - 58.0 * u, w, h: 46.0 * u })
+        let (w, h) = ((panel.w - 3.0 * gap) / 2.0, 46.0 * u);
+        let place = |i: usize| Area {
+            x: panel.x + gap + (i % 2) as f32 * (w + gap),
+            y: panel.y + panel.h - (2 - i / 2) as f32 * (h + gap),
+            w,
+            h,
+        };
+        let label = |text: &str, key: &str| {
+            if touch() || key.is_empty() {
+                text.to_string()
+            } else {
+                format!("{text} ({key})")
+            }
+        };
+        items.into_iter().enumerate().map(|(i, (action, text, key))| (action, place(i), label(text, key))).collect()
     }
 
     /// The card under the mouse, if it can be picked up: its pile, its place there, and
@@ -1506,6 +1671,17 @@ impl App {
         }
         self.anims.retain(|a| !a.done(now));
 
+        if self.viewer.is_some() {
+            self.last_input = now;
+            self.stop_the_clock();
+            self.move_boats();
+            self.update_viewer(b, m);
+            self.run_effects(b, sounds);
+            self.particles.update();
+            return;
+        }
+
+        self.check_review();
         self.check_planner();
         self.keep_checking();
         self.check_for_losing_move();
@@ -1515,12 +1691,13 @@ impl App {
         // A deal found in the background?
         if let Some(p) = &self.pending {
             if let Ok((seed, par)) = p.rx.try_recv() {
-                let daily = p.daily;
-                // The daily challenge is always played with the short deck.
-                let deck = if daily.is_some() { Deck::Short } else { self.settings.deck };
+                let (deck, daily, chosen) = (p.deck, p.daily, p.chosen);
                 self.deal(b, deck, seed, par, daily);
-                if daily.is_some() {
-                    self.say(format!("Today's challenge: {}. Good luck!", settings::short_date(daily.unwrap_or(0))));
+                if let Some(date) = daily {
+                    let which = if self.late { "The challenge of" } else { "Today's challenge:" };
+                    self.say(format!("{which} {}. Good luck!", settings::short_date(date)));
+                } else if chosen && par.is_none() {
+                    self.say("A rare one: this deal can't be won with four flips.");
                 }
             }
         }
@@ -1581,9 +1758,7 @@ impl App {
         // Reading the rules: the page scrolls, and the clock waits.
         if self.panel == Panel::Rules {
             self.last_input = now;
-            if self.started_at.is_some() && self.won_at.is_none() && self.paused_at.is_none() {
-                self.paused_total += get_frame_time() as f64;
-            }
+            self.stop_the_clock();
             if self.guide.update(b, m) {
                 self.sfx(Sfx::Click, 0.8);
                 self.panel = Panel::None;
@@ -1608,6 +1783,13 @@ impl App {
         self.particles.update();
     }
 
+    /// Leave this frame out of the time played.
+    fn stop_the_clock(&mut self) {
+        if self.started_at.is_some() && self.won_at.is_none() && self.paused_at.is_none() {
+            self.paused_total += get_frame_time() as f64;
+        }
+    }
+
     /// Another app was in front for a while: the clock doesn't count that time.
     fn back_from_away(&mut self, secs: f64) {
         if self.started_at.is_some() && self.won_at.is_none() && self.paused_at.is_none() {
@@ -1620,7 +1802,7 @@ impl App {
     /// Whether the phone's Back button has something to close. If not, it leaves the game.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     fn can_go_back(&self) -> bool {
-        self.panel != Panel::None || self.paused_at.is_some()
+        self.panel != Panel::None || self.paused_at.is_some() || self.viewer.is_some()
     }
 
     fn keyboard_input(&mut self, b: &Board) {
@@ -1656,7 +1838,8 @@ impl App {
             return;
         }
         if self.panel != Panel::None {
-            return; // a panel is open: only Esc and the mouse work
+            self.panel_keys(b, ctrl); // a panel is open: only its own keys work
+            return;
         }
         if self.paused_at.is_some() {
             if is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::Enter) {
@@ -1688,9 +1871,13 @@ impl App {
         } else if is_key_pressed(KeyCode::U) || (ctrl && is_key_pressed(KeyCode::Z)) {
             self.undo(b);
         } else if is_key_pressed(KeyCode::N) {
-            self.new_game(b, None, None);
+            self.ask_to_start(b, Next::Deal);
         } else if is_key_pressed(KeyCode::R) {
             self.restart(b);
+        } else if is_key_pressed(KeyCode::V) {
+            self.open_review();
+        } else if is_key_pressed(KeyCode::C) && self.game.is_won() && !self.lesson {
+            self.copy_result();
         } else if is_key_pressed(KeyCode::P) {
             self.toggle_pause();
         } else if is_key_pressed(KeyCode::H) {
@@ -1739,13 +1926,11 @@ impl App {
                 return;
             }
             if self.won_at.is_some() {
-                if touch() && matches!(self.cascade, CascadeState::Done) {
-                    let [new, again] = self.win_buttons(b);
-                    if new.contains(m) {
+                if matches!(self.cascade, CascadeState::Done) {
+                    let pressed = self.win_buttons(b).into_iter().find(|(_, area, _)| area.contains(m));
+                    if let Some((action, _, _)) = pressed {
                         self.sfx(Sfx::Click, 0.8);
-                        self.new_game(b, None, None);
-                    } else if again.contains(m) {
-                        self.restart(b);
+                        self.act(b, action);
                     }
                     return;
                 }
@@ -1962,14 +2147,18 @@ impl App {
             c.draw(b);
         }
         self.particles.draw();
-        self.draw_note(b, now);
+        if self.viewer.is_some() {
+            self.draw_viewer(b, m);
+            return;
+        }
 
         if matches!(self.cascade, CascadeState::Done) && self.game.is_won() && self.panel == Panel::None {
-            self.draw_win_panel(b);
+            self.draw_win_panel(b, m);
         }
         if self.panel != Panel::None {
             self.draw_panel(b, m);
         }
+        self.draw_note(b, now);
     }
 
     fn draw_piles(&self, b: &Board, skip: &HashSet<Key>) {
@@ -2012,8 +2201,10 @@ impl App {
     }
 
     fn draw_highlights(&self, b: &Board, m: Vec2, now: f64) {
-        // Hint: the cards to move (yellow) and where they go (blue), pulsing.
-        if let Some((mv, at)) = self.hint {
+        // Hint: the cards to move (yellow) and where they go (blue), pulsing. The guided game
+        // shows its next move all the time.
+        let lesson = if self.lesson && self.anims.is_empty() { self.game.lesson_move() } else { None };
+        if let Some((mv, at)) = lesson.map(|mv| (mv, now - now % 0.9)).or(self.hint) {
             if now - at < HINT_TIME {
                 let alpha = 0.55 + 0.45 * ((now - at) as f32 * 7.0).sin();
                 let (from, to) = self.move_areas(b, mv);
@@ -2138,13 +2329,15 @@ impl App {
         let end = buttons.last().map(|(_, a, _)| a.x + a.w).unwrap_or(0.0);
         let room = screen_width() - end - 24.0 * b.ui;
         let name = match self.daily {
+            _ if self.lesson => "Guided game".to_string(),
             Some(d) => format!("Daily challenge, {}", settings::short_date(d)),
             None => format!("{} #{}", self.game.deck().name(), self.seed),
         };
         let choices = if self.game.practice() {
             [format!("Practice, {name}"), "Practice".to_string()]
         } else {
-            [name, format!("#{}", self.seed)]
+            let short = if self.lesson { name.clone() } else { format!("#{}", self.seed) };
+            [name, short]
         };
         // Before the name, whether the game can be won: a coloured dot and a word. While
         // a new position is being checked, the last answer stays, dimmed.
@@ -2195,6 +2388,7 @@ impl App {
     fn draw_phone_title(&self, b: &Board) {
         let u = b.ui;
         let name = match self.daily {
+            _ if self.lesson => "Guided game".to_string(),
             Some(d) => format!("Daily, {}", settings::short_date(d)),
             None => format!("{} #{}", self.game.deck().name(), self.seed),
         };
@@ -2219,7 +2413,9 @@ impl App {
         if self.game.practice() {
             lines.push(("Flips", self.game.flips_used().to_string()));
         }
-        lines.push(("Par", par));
+        if !self.lesson {
+            lines.push(("Par", par));
+        }
         lines.push(("Time", format_time(self.elapsed())));
         let texts: Vec<String> = lines.iter().map(|(l, v)| format!("{} {}", l, v)).collect();
         let mut size = if tall() {
@@ -2249,17 +2445,36 @@ impl App {
     fn draw_note(&self, b: &Board, now: f64) {
         let text = if !self.message.is_empty() && now - self.message_at < MESSAGE_TIME {
             self.message.as_str()
-        } else if self.won_at.is_some() {
+        } else if self.won_at.is_some() || self.panel != Panel::None {
             return;
         } else if self.selected.is_some() {
             "Move to where the card should go and press Enter (Esc lets go)."
+        } else if self.lesson {
+            self.lesson_text()
         } else if self.stuck {
-            "No moves left. Try Undo, or start a new game."
+            "No moves left. Try Undo, or see where it went wrong: Game, then Review."
         } else if !self.sound_working && now < 12.0 {
             "Sound isn't working on this device. Open Stats for details."
         } else {
             return;
         };
+        self.draw_pill(b, text);
+    }
+
+    /// What the guided game says about the next move.
+    fn lesson_text(&self) -> &'static str {
+        match (self.game.moves(), touch()) {
+            (0, false) => "Cards go on the next one up or down in the same suit. Click the 7♥, or drag it onto the 6♥.",
+            (0, true) => "Cards go on the next one up or down in the same suit. Tap the 7♥, or drag it onto the 6♥.",
+            (1, false) => "Any card can go into an empty column. Click the 9♥, which is in the way.",
+            (1, true) => "Any card can go into an empty column. Tap the 9♥, which is in the way.",
+            (_, false) => "The 4♥ is needed next, but it's at the back. Click the arrows to turn its column over!",
+            (_, true) => "The 4♥ is needed next, but it's at the back. Tap the arrows to turn its column over!",
+        }
+    }
+
+    /// A line of text at the bottom of the window.
+    fn draw_pill(&self, b: &Board, text: &str) {
         if tall() {
             // In lines, so that the letters stay large enough to read.
             let (u, size) = (b.ui, 15.0 * b.ui);
@@ -2300,13 +2515,30 @@ impl App {
         b.text_centered(how, sw / 2.0, y + 136.0 * b.ui, 17.0 * b.ui, TEXT_SOFT);
     }
 
-    fn draw_win_panel(&self, b: &Board) {
+    /// The result as text to send to someone: they can paste it to play the same deal.
+    fn copy_result(&mut self) {
+        let name = format!("{} #{}", self.game.deck().name(), self.seed);
+        let how = if self.game.practice() { "in practice mode with" } else { "with" };
+        let par = self.par.map_or(String::new(), |par| format!(" (par is {par})"));
+        let text = format!(
+            "MoBe Capsize, {name}: I won it {how} {}{par}, in {} moves and {}. Can you beat that?",
+            flips_text(self.game.flips_used()),
+            self.game.moves(),
+            format_time(self.elapsed())
+        );
+        macroquad::miniquad::window::clipboard_set(&text);
+        self.say("Copied. Paste it in a message to challenge someone to this deal.");
+    }
+
+    fn draw_win_panel(&self, b: &Board, m: Vec2) {
         let (sw, sh) = (screen_width(), screen_height());
         let u = b.ui;
         draw_rectangle(0.0, b.header_h, sw, sh - b.header_h - b.toolbar_h, DIM_SCREEN);
         let Area { x, y, w, h } = win_panel_area(b);
         rounded_rect(x, y, w, h, 16.0 * u, b.style.theme.panel);
-        let title = if self.perfect() {
+        let title = if self.lesson {
+            "You've got it!"
+        } else if self.perfect() {
             "Perfect!"
         } else if self.game.practice() {
             "Well done!"
@@ -2315,47 +2547,64 @@ impl App {
         } else {
             "You won!"
         };
-        b.text_fit(title, &Area { x, y: y + 27.0 * u, w, h: 50.0 * u }, 42.0 * u, HIGHLIGHT);
-        let area = |yy: f32| Area { x, y: y + yy * u - 15.0 * u, w, h: 30.0 * u };
+        b.text_fit(title, &Area { x, y: y + 20.0 * u, w, h: 50.0 * u }, 42.0 * u, HIGHLIGHT);
+        // All the lines at one size: the one that suits the longest.
+        let lines = self.win_lines();
+        let widest = lines.iter().map(|l| b.text_size(l, 20.0 * u).width).fold(1.0, f32::max);
+        let size = 20.0 * u * ((w - 32.0 * u) / widest).min(1.0);
+        for (i, line) in lines.iter().enumerate() {
+            let area = Area { x, y: y + (78.0 + 33.0 * i as f32) * u, w, h: 30.0 * u };
+            b.text_centered(line, area.centre().x, area.centre().y, size, TEXT_LIGHT);
+        }
+        for (_, area, label) in self.win_buttons(b) {
+            let theme = b.style.theme;
+            let colour = if area.contains(m) { theme.button_hover } else { theme.button };
+            rounded_rect(area.x, area.y, area.w, area.h, 8.0 * u, colour);
+            b.text_fit(&label, &area, 18.0 * u, TEXT_LIGHT);
+        }
+    }
+
+    fn win_lines(&self) -> Vec<String> {
+        if self.lesson {
+            return vec![
+                "Real deals are longer, with four flips for each.".into(),
+                "Par is the fewest flips that can win the deal.".into(),
+                "Win at par for a perfect game.".into(),
+            ];
+        }
         let name = format!("{} #{}", self.game.deck().name(), self.seed);
-        b.text_fit(
-            &format!("{}: {} moves in {}", name, self.game.moves(), format_time(self.elapsed())),
-            &area(104.0),
-            21.0 * u,
-            TEXT_LIGHT,
-        );
         let used = flips_text(self.game.flips_used());
-        let mut line = match self.par {
-            Some(_) if self.perfect() => format!("{used}, the fewest this deal allows"),
-            Some(par) if self.game.practice() => format!("Practice game: {used} (par is {par})"),
-            None if self.game.practice() => format!("Practice game: {used}"),
-            Some(par) if touch() => format!("{used} (par is {par})"),
-            Some(par) => format!("{used} (par is {par}). Press R to try for a perfect game."),
-            None => used,
+        let hints = match self.hints {
+            0 => "No hints".to_string(),
+            1 => "1 hint".to_string(),
+            n => format!("{n} hints"),
         };
-        if self.daily.is_some() && !self.game.practice() {
-            line = format!(
-                "{line}   Daily streak: {} day{}",
-                self.stats.daily_streak,
-                if self.stats.daily_streak == 1 { "" } else { "s" }
-            );
-        }
-        b.text_fit(&line, &area(142.0), 20.0 * u, TEXT_LIGHT);
-        if touch() {
-            for (area, label) in self.win_buttons(b).iter().zip(["New game", "Play it again"]) {
-                rounded_rect(area.x, area.y, area.w, area.h, 8.0 * u, b.style.theme.button);
-                b.text_fit(label, area, 18.0 * u, TEXT_LIGHT);
+        let mut lines = vec![
+            format!("{}: {} moves in {}", name, self.game.moves(), format_time(self.elapsed())),
+            match self.par {
+                Some(_) if self.perfect() => format!("{used}, the fewest this deal allows"),
+                Some(par) if self.game.practice() => format!("Practice game: {used} (par is {par})"),
+                None if self.game.practice() => format!("Practice game: {used}"),
+                Some(par) => format!("{used} (par is {par})"),
+                None => used,
+            },
+        ];
+        lines.push(match self.daily {
+            Some(_) if self.late && !self.game.practice() => format!("{hints}. Marked in the calendar."),
+            Some(_) if !self.game.practice() => {
+                let days = self.stats.daily_streak;
+                format!("{hints}. Daily streak: {days} day{}", if days == 1 { "" } else { "s" })
             }
-            return;
-        }
-        b.text_fit("Press N for a new game, or R to replay this deal", &area(200.0), 17.0 * u, TEXT_SOFT);
+            _ => hints,
+        });
+        lines
     }
 }
 
 /// Where the panel after a win goes.
 fn win_panel_area(b: &Board) -> Area {
     let (sw, sh, u) = (screen_width(), screen_height(), b.ui);
-    let (w, h) = ((470.0 * u).min(sw - if touch() { 24.0 } else { 40.0 } * u), 250.0 * u);
+    let (w, h) = ((470.0 * u).min(sw - if touch() { 24.0 } else { 40.0 } * u), 306.0 * u);
     Area { x: (sw - w) / 2.0, y: (sh - h) / 2.0, w, h }
 }
 
@@ -2367,13 +2616,10 @@ fn dealt_from_below(b: &Board, placed: &HashMap<Key, Placed>) -> HashMap<Key, Pl
 
 /// The column that was turned over between two positions one move apart, if one was.
 fn turned_between(before: &Capsize, after: &Capsize) -> Option<usize> {
-    before.legal_moves().into_iter().find_map(|m| {
-        let GMove::Flip { pile } = m else { return None };
-        let mut g = before.clone();
-        g.apply(m).ok()?;
-        let same = |g: &Capsize| g.layout_key() == after.layout_key();
-        (same(&g) || (g.auto_all() > 0 && same(&g))).then_some(pile)
-    })
+    match move_between(before, after) {
+        Some(GMove::Flip { pile }) => Some(pile),
+        _ => None,
+    }
 }
 
 /// The card with this key, wherever it is in the game.

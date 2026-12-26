@@ -26,10 +26,10 @@ const RULES: [&str; 7] = [
     "**Four times per deal you can turn a whole column over**, so that its buried end comes to the front. Click the arrows above a column, or right-click it. Each flip sinks a boat.",
     "Foundations build from the ace up, by suit. Cards go home by themselves as soon as they can, which never costs you the win.",
     "Par is the fewest flips that can win the deal. Finish at par for a perfect game.",
-    "Under **Game** you can choose how many flips a deal needs, or practise with unlimited flips.",
+    "Under **Game** you can choose how many flips a deal needs, or practise with unlimited flips. **Review** shows which moves cost a flip or the win, and plays the best solution.",
 ];
 
-const CONTROLS: &str = "Drag a card, or click it to send it to the best place. Keyboard: the arrow keys choose a card, and Enter or Space picks it up and puts it down. **F** flips the column under the mouse, **U** undoes, **Y** redoes, **H** gives a hint, **A** sends cards home, **N** deals a new game, **R** restarts, **P** pauses, **M** and **S** switch the music and sounds, and **F1** opens this page. With real cards, deal ace to 9 into seven columns, or the whole pack into ten.";
+const CONTROLS: &str = "Drag a card, or click it to send it to the best place. Keyboard: the arrow keys choose a card, and Enter or Space picks it up and puts it down. **F** flips the column under the mouse, **U** undoes, **Y** redoes, **H** gives a hint, **A** sends cards home, **N** deals a new game, **R** restarts, **V** reviews the game, **P** pauses, **M** and **S** switch the music and sounds, and **F1** opens this page. With real cards, deal ace to 9 into seven columns, or the whole pack into ten.";
 
 /// What differs when playing with fingers.
 const FLIP_RULE_TOUCH: &str = "**Four times per deal you can turn a whole column over**, so that its buried end comes to the front. Tap the arrows above a column. Each flip sinks a boat.";

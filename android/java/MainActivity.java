@@ -1,6 +1,8 @@
 package io.github.mobereal.capsize;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Insets;
 import android.os.Build;
@@ -82,6 +84,28 @@ public class MainActivity extends Activity {
     public void setFullScreen(boolean on) {}
 
     public void showKeyboard(boolean show) {}
+
+    // miniquad looks these up by name too: copying and pasting a deal's number.
+    public void setClipboardText(String text) {
+        runOnUiThread(() -> {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("MoBe Capsize", text));
+        });
+    }
+
+    public String getClipboardText() {
+        try {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return null;
+            }
+            CharSequence text = clip.getItemAt(0).coerceToText(this);
+            return text == null ? null : text.toString();
+        } catch (RuntimeException e) {
+            return null; // the phone won't let the game read it
+        }
+    }
 
     /** Where the game is drawn, and where touches arrive. */
     static class GameSurface extends SurfaceView implements SurfaceHolder.Callback {

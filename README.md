@@ -33,6 +33,8 @@ The Android app is the same program, with a small Java part around it, in the `a
 
 ## Rules
 
+The first time you open the game, a guided deal of three moves shows how it works. It's under **Game** later on.
+
 - Every card is face up. Only the card at the front of a column can move.
 - It goes on the next card **up or down in the same suit** (6♥ on 5♥ or 7♥), or into an empty column.
 - **Four times per deal you can turn a whole column over**, so that its buried end comes to the front. Each flip capsizes one of your four boats.
@@ -42,6 +44,12 @@ The Android app is the same program, with a small Java part around it, in the `a
 There are two decks: **Short** (ace to 9, seven columns) and **Full** (52 cards, ten columns). Pick a level under **Game**: Calm deals need 1 flip, Choppy 2, Rough 3 and Storm all 4. **Any** is a deal of any kind that can be won. The **daily challenge** is a Choppy short deal, the same for everyone.
 
 **Practice mode** (under **Game**) gives you unlimited flips. You can turn it on in the middle of a game, for example when you've run out; Undo takes that back. Practice games don't count as wins, and the daily challenge always starts with four flips.
+
+**Past challenges** (under **Game**) is a calendar of the daily challenges since December 2026. You can still play the ones you missed, but the streak only counts challenges won on their own day.
+
+**Deal by number** plays any deal again. The same number and deck always give the same cards, so you can send one to a friend: **Copy** and **Paste** do the typing, and after a win, **Copy result** makes a challenge of it.
+
+**Review** goes through your moves with the solver. It lists each one that cost an extra flip or lost the win, with a better move, and lets you go back and play on from there. It can also play the best solution on the table.
 
 ## Controls
 
@@ -53,12 +61,15 @@ There are two decks: **Short** (ace to 9, seven columns) and **Full** (52 cards,
 | Hint | **Hint** | H |
 | Send cards home (with auto-move off) | **Auto** | A |
 | New game, restart deal | **Game** | N, R |
+| Review the game | **Game** | V |
 | Pause, music, sound effects | Buttons at the top | P, M, S |
 | How to play, and how the game was found | **?** | F1 (Esc goes back) |
 
 The header shows whether the cards in front of you can still be won. If a move loses the win, the Undo button lights up. To play without knowing, turn off **Show if winnable** in Settings. Following the hints always wins with the fewest flips still possible; in a lost position, Hint says how many Undos take you back.
 
-The game in progress, settings and statistics are kept in `%APPDATA%\MoBe Capsize` on Windows, and in the app's own storage on Android. On a computer, set `CAPSIZE_DIR` to use another folder.
+If starting another game would throw away one in progress, the game asks first. Statistics are kept for each deck and level, and count the wins without hints.
+
+The game in progress (with its Undo moves), settings and statistics are kept in `%APPDATA%\MoBe Capsize` on Windows, and in the app's own storage on Android. On a computer, set `CAPSIZE_DIR` to use another folder.
 
 ## The solver
 
@@ -67,12 +78,14 @@ The game is small enough to settle completely, so "Winnable", "Can't be won" and
 ## Code
 
 - `src/game.rs`: the rules, table layout and saved games.
-- `src/solver.rs`: par, hints, and finding deals of each level.
+- `src/solver.rs`: par, hints, finding deals of each level, and what each move of a game cost.
 - `src/main.rs`: the window: input, animation and drawing the table.
 - `src/board.rs`: card sizes and positions.
 - `src/draw.rs`, `src/cards.rs`: cards, boats and icons, all drawn from shapes.
 - `src/guide.rs`: the "How to play" page, styled like the web version.
 - `src/panels.rs`, `src/settings.rs`: the panels; settings and statistics.
+- `src/review.rs`: looking back over a game, and stepping through it on the table.
+- `src/saved.rs`: the game in progress as text.
 - `src/effects.rs`, `src/sound.rs`: particles, the win cascade, music and sounds.
 - `src/icon.rs`, `build.rs`: the icon.
 - `src/android.rs`, `android/`: the Android app: its small Java part, and the script that builds it.

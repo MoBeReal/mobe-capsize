@@ -426,6 +426,49 @@ impl Capsize {
         h.finish()
     }
 
+    // ----- The guided game ----------------------------------------------------
+
+    /// The guided first game: a nearly finished short deal that takes three moves, one of
+    /// each kind.
+    pub fn lesson() -> Capsize {
+        let rank = |r: u8, suit: Suit| Card::new(r, suit, true);
+        let (h, d) = (Suit::Hearts, Suit::Diamonds);
+        let mut g = Capsize::empty(Deck::Short);
+        for (suit, home) in SUITS.into_iter().zip([9, 3, 4, 9]) {
+            g.foundations[suit.index()] = (1..=home).map(|r| rank(r, suit)).collect();
+        }
+        g.columns[1] = vec![rank(4, h), rank(5, h), rank(6, h)];
+        g.columns[2] = vec![rank(6, d), rank(7, h)];
+        g.columns[4] = vec![rank(5, d), rank(9, h)];
+        g.columns[5] = vec![rank(8, h), rank(9, d), rank(8, d), rank(7, d)];
+        g
+    }
+
+    /// The move the guided game asks for next.
+    pub fn lesson_move(&self) -> Option<GMove> {
+        let mv = match self.moves {
+            0 => GMove::Cards { from: COLS + 2, start: 1, to: COLS + 1 },
+            1 => GMove::Cards { from: COLS + 4, start: 1, to: COLS },
+            2 => GMove::Flip { pile: COLS + 1 },
+            _ => return None,
+        };
+        self.clone().apply(mv).ok().map(|_| mv)
+    }
+
+    /// In the guided game: does `after` come from the move it asked for? Any empty column
+    /// will do for the second one.
+    pub fn lesson_allows(&self, after: &Capsize) -> bool {
+        let tidy = |g: &Capsize| {
+            let mut g = g.clone();
+            g.auto_all();
+            g.columns.sort_by_key(|c| c.first().map(|c| c.key()));
+            (g.columns, g.foundations, g.flips_used)
+        };
+        let Some(mv) = self.lesson_move() else { return true };
+        let mut asked = self.clone();
+        asked.apply(mv).is_ok() && tidy(&asked) == tidy(after)
+    }
+
     // ----- Saving -------------------------------------------------------------
 
     pub fn save_text(&self) -> String {
@@ -475,6 +518,19 @@ impl Capsize {
         g.practice = saved.num::<u8>("practice") == Some(1);
         Some(g)
     }
+}
+
+/// The move that led from one position to the next, whether or not cards then went home by
+/// themselves. None if it wasn't a single move.
+pub fn move_between(before: &Capsize, after: &Capsize) -> Option<GMove> {
+    before.legal_moves().into_iter().find(|&m| {
+        let mut g = before.clone();
+        if g.apply(m).is_err() {
+            return false;
+        }
+        let same = |g: &Capsize| g.layout_key() == after.layout_key();
+        same(&g) || (g.auto_all() > 0 && same(&g))
+    })
 }
 
 /// "AS", "10H", "QD": a card as text.
@@ -634,5 +690,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_guided_game_leads_to_a_win() {
+        let mut g = Capsize::lesson();
+        assert!(Capsize::load_text(&g.save_text()).is_some(), "it can be saved");
+        assert_eq!(g.auto_move(), None, "nothing goes home before the first move");
+        while let Some(mv) = g.lesson_move() {
+            // Every other move is refused, except into another empty column.
+            for other in g.legal_moves() {
+                let mut after = g.clone();
+                after.apply(other).unwrap();
+                let same_card = matches!((mv, other), (GMove::Cards { from: a, to: t, .. }, GMove::Cards { from: b, to: u, .. })
+                    if a == b && g.piles()[t].is_empty() && g.piles()[u].is_empty());
+                assert_eq!(g.lesson_allows(&after), other == mv || same_card, "{other:?}");
+            }
+            g.apply(mv).unwrap();
+            g.auto_all();
+        }
+        assert!(g.is_won());
+        assert_eq!((g.moves(), g.flips_used()), (3, 1));
+    }
+
+    #[test]
+    fn finds_the_move_between_two_positions() {
+        let mut g = Capsize::new(Deck::Short, 5);
+        g.auto_all();
+        for m in g.legal_moves() {
+            let mut after = g.clone();
+            after.apply(m).unwrap();
+            after.auto_all();
+            let found = move_between(&g, &after).expect("one move apart");
+            let mut again = g.clone();
+            again.apply(found).unwrap();
+            again.auto_all();
+            assert_eq!(again.layout_key(), after.layout_key());
+        }
+        assert_eq!(move_between(&g, &g), None);
     }
 }
