@@ -1,4 +1,4 @@
-//! The Game menu, Settings and Statistics panels. (How to play is in src/guide.rs.)
+//! The Game menu, Settings, Statistics and the smaller panels. (How to play is in src/guide.rs.)
 //!
 //! Each panel is described as a list of widgets (where they are and what they do);
 //! the same list is used to draw it and to handle clicks, so the two always agree.
@@ -7,7 +7,7 @@ use crate::board::{tall, touch, Area, Board};
 use crate::draw::*;
 use crate::settings::{self, Animations, CardStyle};
 use crate::sound::Sfx;
-use crate::{format_time, App, Panel};
+use crate::{format_time, review, App, Next, Panel};
 use macroquad::prelude::*;
 use mobe_capsize::game::{Deck, Level};
 
@@ -37,6 +37,25 @@ pub enum Action {
     CardStyle(settings::CardStyle),
     TestSound,
     ResetStats,
+    /// Open a panel.
+    Open(Panel),
+    /// Leave the game in progress for the next one.
+    Leave,
+    Lesson,
+    Digit(u8),
+    Rubout,
+    NumberDeck(Deck),
+    PlayNumber,
+    Paste,
+    CopyDeal,
+    CopyResult,
+    Month {
+        back: bool,
+    },
+    Day(u32),
+    Review,
+    WatchBest,
+    ShowSlip(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -45,10 +64,22 @@ enum Look {
     Label,
     Note,
     Value,
-    Button { on: bool },
+    Button {
+        on: bool,
+    },
     Slider(f32),
     TableSwatch(usize, bool),
     BackSwatch(usize, bool),
+    /// A small heading over a value: the text has a line for each.
+    Tally,
+    /// What has been typed.
+    Entry,
+    /// A day in the calendar.
+    Day {
+        won: bool,
+        on: bool,
+        open: bool,
+    },
 }
 
 struct Widget {
@@ -186,6 +217,59 @@ impl<'a, 'b> Rows<'a, 'b> {
         self.y += h + 2.0 * self.u;
     }
 
+    /// Small figures side by side, each a heading and a value.
+    fn tallies(&mut self, items: &[(&str, String)]) {
+        let gap = 5.0 * self.u;
+        let w = (self.w - gap * (items.len() as f32 - 1.0)) / items.len() as f32;
+        let h = 42.0 * self.u;
+        for (i, (label, value)) in items.iter().enumerate() {
+            let a = Area { x: self.x + i as f32 * (w + gap), y: self.y, w, h };
+            self.push(a, Look::Tally, format!("{label}\n{value}"), Action::Nothing);
+        }
+        self.y += h + 5.0 * self.u;
+    }
+
+    /// Wrapped text on the left, and a button on the right.
+    fn note_button(&mut self, text: &str, button: &str, action: Action) {
+        let bw = 74.0 * self.u;
+        let lines = self.b.wrap(text, NOTE_SIZE * self.u, self.w - bw - 10.0 * self.u);
+        let bh = (30.0 + taller()) * self.u;
+        let line_h = 20.0 * self.u;
+        let h = (lines.len() as f32 * line_h).max(bh);
+        let top = self.y + (h - lines.len() as f32 * line_h) / 2.0;
+        for (i, l) in lines.into_iter().enumerate() {
+            let a = Area { x: self.x, y: top + i as f32 * line_h, w: self.w - bw, h: line_h };
+            self.push(a, Look::Note, l, Action::Nothing);
+        }
+        let a = Area { x: self.x + self.w - bw, y: self.y + (h - bh) / 2.0, w: bw, h: bh };
+        self.push(a, Look::Button { on: false }, button, action);
+        self.y += h + 9.0 * self.u;
+    }
+
+    /// The days of a month, in weeks from Monday.
+    fn month(&mut self, first: u32, today: u32, playing: Option<u32>, stats: &settings::Stats) {
+        let gap = 5.0 * self.u;
+        let w = (self.w - 6.0 * gap) / 7.0;
+        let h = (32.0 + taller()) * self.u;
+        for (i, name) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
+            let a = Area { x: self.x + i as f32 * (w + gap), y: self.y, w, h: 20.0 * self.u };
+            self.push(a, Look::Tally, *name, Action::Nothing);
+        }
+        self.y += 23.0 * self.u;
+        let start = settings::weekday(first);
+        let days = settings::to_days(settings::next_month(first, false)) - settings::to_days(first);
+        for d in 0..days as usize {
+            let date = first + d as u32;
+            let at = start + d;
+            let a = Area { x: self.x + (at % 7) as f32 * (w + gap), y: self.y + (at / 7) as f32 * (h + gap), w, h };
+            let open = (settings::FIRST_DAILY..=today).contains(&date);
+            let look = Look::Day { won: stats.daily_won.contains(&date), on: playing == Some(date), open };
+            self.push(a, look, (d + 1).to_string(), if open { Action::Day(date) } else { Action::Nothing });
+        }
+        // Always room for six weeks, so that the buttons stay put from month to month.
+        self.y += 6.0 * (h + gap) + 4.0 * self.u;
+    }
+
     fn gap(&mut self, px: f32) {
         self.y += px * self.u;
     }
@@ -234,10 +318,15 @@ impl App {
                 r.gap(6.0);
                 r.buttons(&[("Deal", Action::NewGame, false), ("Restart deal", Action::Restart, false)]);
                 let today = settings::today();
-                let done = self.stats.daily_last == today;
+                let done = self.stats.daily_won.contains(&today);
                 let daily =
                     format!("Daily challenge, {}{}", settings::short_date(today), if done { "  (done)" } else { "" });
                 r.buttons(&[(&daily, Action::Daily, self.daily == Some(today))]);
+                r.buttons(&[
+                    ("Past challenges", Action::Open(Panel::Calendar), false),
+                    ("Deal by number", Action::Open(Panel::Number), false),
+                ]);
+                r.buttons(&[("Review this game", Action::Review, false), ("Guided game", Action::Lesson, self.lesson)]);
                 r.buttons(&[("How to play", Action::Rules, false), ("Close", Action::Close, false)]);
                 r.finish(panel)
             }
@@ -289,14 +378,20 @@ impl App {
                 let g = self.stats.get(v);
                 let rate = (g.won * 100 + g.played / 2).checked_div(g.played).unwrap_or(0);
                 let none = || "-".to_string();
-                r.stat("Games played", g.played.to_string());
-                r.stat("Games won", format!("{}  ({}%)", g.won, rate));
-                r.stat("Current streak", g.streak.to_string());
-                r.stat("Best streak", g.best_streak.to_string());
+                r.stat("Games won", format!("{} of {}  ({}%)", g.won, g.played, rate));
+                r.stat("Streak (best)", format!("{}  ({})", g.streak, g.best_streak));
                 r.stat("Fastest win", g.best_time.map(|t| format_time(t as u64)).unwrap_or_else(none));
                 r.stat("Fewest moves", g.best_moves.map(|t| t.to_string()).unwrap_or_else(none));
                 r.stat("Won at par", g.perfect.to_string());
-                r.gap(6.0);
+                r.stat("Won without hints", g.no_hints.to_string());
+                r.gap(3.0);
+                let names = ["No flips", "Calm", "Choppy", "Rough", "Storm"];
+                let tally = |i: usize| (names[i], format!("{} of {}", g.levels[i].won, g.levels[i].played));
+                r.tallies(&[0, 1, 2, 3, 4].map(tally));
+                if g.levels.iter().map(|l| l.played).sum::<u32>() < g.played {
+                    r.note("Levels and hints are counted since version 0.5.");
+                }
+                r.gap(3.0);
                 let st = &self.stats;
                 r.stat("Daily challenges won", st.daily_wins.to_string());
                 r.stat("Daily streak (best)", format!("{}  ({})", st.daily_streak, st.daily_best));
@@ -316,6 +411,106 @@ impl App {
                     "Reset these statistics"
                 };
                 r.buttons(&[("Play test sound", Action::TestSound, false), (reset, Action::ResetStats, false)]);
+                r.buttons(&[("Close", Action::Close, false)]);
+                r.finish(panel)
+            }
+            Panel::Welcome => {
+                let panel = self.panel_area(b, 440.0, 300.0);
+                let mut r = Rows::new(b, &panel);
+                r.title("Welcome aboard!");
+                r.note("In this solitaire you can turn whole columns of cards upside down. Three moves are enough to see how it works.");
+                r.gap(8.0);
+                r.buttons(&[("Show me how", Action::Close, true), ("Just play", Action::NewGame, false)]);
+                r.finish(panel)
+            }
+            Panel::Leave => {
+                let panel = self.panel_area(b, 440.0, 300.0);
+                let mut r = Rows::new(b, &panel);
+                r.title("Leave this game?");
+                let streak = self.stats.get(self.game.deck()).streak;
+                r.note(&if self.at_stake() && streak > 0 {
+                    format!("You haven't won it yet. Leaving it ends your winning streak of {streak}.")
+                } else if self.at_stake() {
+                    "You haven't won it yet, so it will count as a loss.".to_string()
+                } else {
+                    "You'll lose the moves you've made.".to_string()
+                });
+                r.gap(8.0);
+                let go = match self.next {
+                    Some(Next::Lesson) => "Guided game".to_string(),
+                    Some(Next::Daily(d)) => format!("Play {}", settings::short_date(d)),
+                    Some(Next::Number(_, n)) => format!("Play #{n}"),
+                    _ => "New game".to_string(),
+                };
+                r.buttons(&[("Keep playing", Action::Close, true), (&go, Action::Leave, false)]);
+                r.buttons(&[("Review this game first", Action::Review, false)]);
+                r.finish(panel)
+            }
+            Panel::Number => {
+                let panel = self.panel_area(b, 400.0, 560.0);
+                let mut r = Rows::new(b, &panel);
+                r.title("Deal by number");
+                if !self.lesson {
+                    let this = format!("On the table: {} #{}", self.game.deck().name(), self.seed);
+                    r.note_button(&this, "Copy", Action::CopyDeal);
+                }
+                r.note("The same number always gives the same cards, so you can send one to a friend.");
+                r.gap(2.0);
+                r.buttons(&Deck::ALL.map(|d| (d.name(), Action::NumberDeck(d), d == self.number_deck)));
+                let a = Area { x: r.x, y: r.y, w: r.w, h: 42.0 * r.u };
+                r.push(a, Look::Entry, self.number.as_str(), Action::Nothing);
+                r.gap(50.0);
+                for row in [[1, 2, 3], [4, 5, 6], [7, 8, 9]] {
+                    let names = row.map(|n: u8| n.to_string());
+                    r.buttons(&[0, 1, 2].map(|i| (names[i].as_str(), Action::Digit(row[i]), false)));
+                }
+                r.buttons(&[
+                    ("Paste", Action::Paste, false),
+                    ("0", Action::Digit(0), false),
+                    ("Delete", Action::Rubout, false),
+                ]);
+                r.gap(4.0);
+                r.buttons(&[("Play", Action::PlayNumber, !self.number.is_empty()), ("Close", Action::Close, false)]);
+                r.finish(panel)
+            }
+            Panel::Calendar => {
+                let panel = self.panel_area(b, 440.0, 500.0);
+                let mut r = Rows::new(b, &panel);
+                r.title(&settings::month_title(self.month));
+                let today = settings::today();
+                r.month(self.month, today, self.daily, &self.stats);
+                r.note("Days you've won are marked with a boat. Earlier days can still be won, but the streak only counts challenges won on their own day.");
+                r.gap(2.0);
+                r.stat("Daily streak (best)", format!("{}  ({})", self.stats.daily_streak, self.stats.daily_best));
+                r.gap(4.0);
+                r.buttons(&[
+                    ("Earlier", Action::Month { back: true }, false),
+                    ("Later", Action::Month { back: false }, false),
+                    ("Close", Action::Close, false),
+                ]);
+                r.finish(panel)
+            }
+            Panel::Review => {
+                let panel = self.panel_area(b, 500.0, 520.0);
+                let mut r = Rows::new(b, &panel);
+                r.title("Review");
+                let (summary, slips, best) = self.review_text();
+                r.note(&summary);
+                r.gap(4.0);
+                for (i, text) in slips.iter().enumerate() {
+                    if i == review::MOST_SHOWN {
+                        r.note(&format!("... and {} more after that.", slips.len() - i));
+                        break;
+                    }
+                    r.note_button(text, "Show", Action::ShowSlip(i));
+                }
+                r.gap(2.0);
+                if best {
+                    r.buttons(&[("Watch the best solution", Action::WatchBest, false)]);
+                    if self.watching_counts() {
+                        r.note("Before you've won, watching it counts as a hint.");
+                    }
+                }
                 r.buttons(&[("Close", Action::Close, false)]);
                 r.finish(panel)
             }
@@ -367,6 +562,43 @@ impl App {
                     };
                     rounded_rect(a.x, a.y, a.w, a.h, 6.0 * u, colour);
                     b.text_fit(&w.text, a, size, TEXT_LIGHT);
+                }
+                Look::Tally => {
+                    let lines: Vec<&str> = w.text.split('\n').collect();
+                    if lines.len() > 1 {
+                        rounded_rect(a.x, a.y, a.w, a.h, 6.0 * u, theme.slot);
+                    }
+                    let h = a.h / lines.len() as f32;
+                    for (i, line) in lines.iter().enumerate() {
+                        let inset = if lines.len() > 1 { 3.0 * u } else { 0.0 };
+                        let y = a.y + i as f32 * h + if i == 0 { inset } else { -inset };
+                        let colour = if i == 0 { TEXT_SOFT } else { TEXT_LIGHT };
+                        b.text_fit(line, &Area { y, h, ..*a }, 13.5 * u, colour);
+                    }
+                }
+                Look::Entry => {
+                    rounded_rect(a.x, a.y, a.w, a.h, 6.0 * u, theme.slot);
+                    if w.text.is_empty() {
+                        b.text_fit("Type or paste a number", a, size, TEXT_SOFT);
+                    } else {
+                        b.text_fit(&w.text, a, 24.0 * u, TEXT_LIGHT);
+                    }
+                }
+                Look::Day { won, on, open } => {
+                    let colour = match (on, open) {
+                        (true, _) => theme.button_on,
+                        (_, false) => theme.panel,
+                        _ if a.contains(m) => theme.button_hover,
+                        _ => theme.button,
+                    };
+                    rounded_rect(a.x, a.y, a.w, a.h, 6.0 * u, colour);
+                    let ink = if open { TEXT_LIGHT } else { theme.slot_mark };
+                    if won {
+                        b.text_centered(&w.text, a.x + a.w * 0.27, a.y + a.h / 2.0, 14.0 * u, ink);
+                        draw_boat(vec2(a.x + a.w * 0.73, a.y + a.h * 0.76), a.w.min(a.h) * 0.62, 0.0, 1.0);
+                    } else {
+                        b.text_fit(&w.text, a, size, ink);
+                    }
                 }
                 Look::Slider(level) => {
                     let track_y = a.y + a.h / 2.0;
@@ -447,29 +679,57 @@ impl App {
         }
     }
 
-    fn act(&mut self, b: &Board, action: Action) {
+    pub fn act(&mut self, b: &Board, action: Action) {
         let s = &mut self.settings;
         match action {
             Action::Nothing => {}
             Action::Close => self.panel = Panel::None,
-            Action::Deck(d) => {
-                s.deck = d;
-                self.save_settings();
-                self.new_game(b, None, None);
+            Action::Open(panel) => {
+                self.panel = panel;
+                self.number.clear();
+                self.number_deck = self.game.deck();
+                self.month = settings::month_start(settings::today());
                 return;
             }
-            Action::Level(l) => {
-                s.level = l;
-                self.save_settings();
-                self.new_game(b, None, None);
+            Action::Leave => {
+                if let Some(next) = self.next {
+                    self.start(b, next);
+                }
                 return;
             }
+            Action::Deck(d) => return self.ask_to_start(b, Next::Deck(d)),
+            Action::Level(l) => return self.ask_to_start(b, Next::Level(l)),
+            Action::Lesson => return self.ask_to_start(b, Next::Lesson),
+            Action::Day(date) => return self.ask_to_start(b, Next::Daily(date)),
+            Action::Month { back } => {
+                let month = settings::next_month(self.month, back);
+                if (settings::FIRST_DAILY..=settings::today()).contains(&month) {
+                    self.month = month;
+                }
+                return;
+            }
+            Action::NumberDeck(d) => {
+                self.number_deck = d;
+                return;
+            }
+            Action::Digit(n) => return self.type_digit(n),
+            Action::Rubout => {
+                self.number.pop();
+                return;
+            }
+            Action::Paste => return self.paste_number(),
+            Action::PlayNumber => return self.play_number(b),
+            Action::CopyDeal => return self.copy_deal(),
+            Action::CopyResult => return self.copy_result(),
+            Action::Review => return self.open_review(),
+            Action::WatchBest => return self.watch_best(),
+            Action::ShowSlip(i) => return self.show_slip(i),
             Action::Practice(on) => {
                 self.set_practice(on);
                 return;
             }
             Action::NewGame => {
-                self.new_game(b, None, None);
+                self.ask_to_start(b, Next::Deal);
                 return;
             }
             Action::Restart => {
@@ -477,7 +737,7 @@ impl App {
                 return;
             }
             Action::Daily => {
-                self.new_game(b, None, Some(settings::today()));
+                self.ask_to_start(b, Next::Daily(settings::today()));
                 return;
             }
             Action::Rules => self.open_guide(),
@@ -513,5 +773,111 @@ impl App {
             }
         }
         self.save_settings();
+    }
+
+    // ----- Deals by number ---------------------------------------------------
+
+    fn type_digit(&mut self, n: u8) {
+        if self.number == "0" {
+            self.number.clear();
+        }
+        if self.number.len() < NUMBER_DIGITS {
+            self.number.push((b'0' + n) as char);
+        }
+    }
+
+    fn paste_number(&mut self) {
+        let text = macroquad::miniquad::window::clipboard_get().unwrap_or_default();
+        match read_deal(&text) {
+            Some((deck, number)) => {
+                self.number = number.to_string();
+                self.number_deck = deck.unwrap_or(self.number_deck);
+            }
+            None => self.say("There's no deal number to paste."),
+        }
+    }
+
+    fn play_number(&mut self, b: &Board) {
+        match self.number.parse() {
+            Ok(number) => self.ask_to_start(b, Next::Number(self.number_deck, number)),
+            Err(_) => self.say("Type a number first."),
+        }
+    }
+
+    fn copy_deal(&mut self) {
+        let text = format!("MoBe Capsize, {} #{}", self.game.deck().name(), self.seed);
+        macroquad::miniquad::window::clipboard_set(&text);
+        self.say("Copied. A friend can paste it here to play the same deal.");
+    }
+
+    /// The keys a panel understands (Esc closes any of them).
+    pub fn panel_keys(&mut self, b: &Board, ctrl: bool) {
+        let enter = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter);
+        match self.panel {
+            Panel::Leave if enter => self.act(b, Action::Leave),
+            Panel::Welcome if enter => self.panel = Panel::None,
+            Panel::Number if enter => self.play_number(b),
+            Panel::Number if ctrl && is_key_pressed(KeyCode::V) => self.paste_number(),
+            Panel::Number if ctrl && is_key_pressed(KeyCode::C) && !self.lesson => self.copy_deal(),
+            Panel::Number if is_key_pressed(KeyCode::Backspace) => {
+                self.number.pop();
+            }
+            Panel::Number => {
+                for (n, keys) in DIGIT_KEYS.iter().enumerate() {
+                    if keys.iter().any(|k| is_key_pressed(*k)) {
+                        self.type_digit(n as u8);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Deal numbers have up to nine digits.
+const NUMBER_DIGITS: usize = 9;
+
+const DIGIT_KEYS: [[KeyCode; 2]; 10] = [
+    [KeyCode::Key0, KeyCode::Kp0],
+    [KeyCode::Key1, KeyCode::Kp1],
+    [KeyCode::Key2, KeyCode::Kp2],
+    [KeyCode::Key3, KeyCode::Kp3],
+    [KeyCode::Key4, KeyCode::Kp4],
+    [KeyCode::Key5, KeyCode::Kp5],
+    [KeyCode::Key6, KeyCode::Kp6],
+    [KeyCode::Key7, KeyCode::Kp7],
+    [KeyCode::Key8, KeyCode::Kp8],
+    [KeyCode::Key9, KeyCode::Kp9],
+];
+
+/// The deal named in some text: a number on its own, or after a #, as in "Full deck #123".
+fn read_deal(text: &str) -> Option<(Option<Deck>, u64)> {
+    // (Windows ends the text with a zero.)
+    let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    let after = text.split_once('#').map_or(text, |(_, rest)| rest);
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    let alone = text.contains('#') || digits.len() == after.len();
+    if digits.is_empty() || digits.len() > NUMBER_DIGITS || !alone {
+        return None;
+    }
+    let text = text.to_lowercase();
+    let deck = Deck::ALL.into_iter().find(|d| text.contains(&d.name().to_lowercase()));
+    Some((deck, digits.parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_deals_from_text() {
+        assert_eq!(read_deal(" 2026\r\n\0"), Some((None, 2026)));
+        assert_eq!(read_deal("#5"), Some((None, 5)));
+        assert_eq!(read_deal("MoBe Capsize, Full deck #123456789"), Some((Some(Deck::Full), 123_456_789)));
+        let result = "MoBe Capsize, Short deck #42: I won it with 2 flips (par is 2), in 40 moves and 3:05.";
+        assert_eq!(read_deal(result), Some((Some(Deck::Short), 42)));
+        for nonsense in ["", "hello", "12 apples", "# 4", "#1234567890"] {
+            assert_eq!(read_deal(nonsense), None, "{nonsense}");
+        }
     }
 }
