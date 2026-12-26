@@ -26,7 +26,7 @@ const LIPS: Color = rgb(0.78, 0.30, 0.30);
 /// already drawn.
 pub fn draw_face(b: &Board, card: &Card, x: f32, y: f32) {
     match b.style.card_style {
-        CardStyle::Classic => classic(b, card, x, y),
+        CardStyle::Classic | CardStyle::Auto => classic(b, card, x, y),
         CardStyle::Simple => simple(b, card, x, y),
         CardStyle::LargeIndex => large_index(b, card, x, y),
     }

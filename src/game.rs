@@ -283,6 +283,41 @@ impl Capsize {
         }
     }
 
+    /// The same table for a phone or tablet held sideways: the boats, moves and time, and the
+    /// foundations two by two down the left side, and the columns beside them with all of the
+    /// height. `height` is how much there is, and `title` how much of it to keep free at the
+    /// top left, both in card widths.
+    pub fn layout_wide(&self, height: f32, title: f32) -> TableLayout {
+        let n = self.deck.columns();
+        let gap = match self.deck {
+            Deck::Short => 1.08,
+            Deck::Full => 1.06,
+        };
+        let side = |i: usize| 0.12 + 1.08 * i as f32;
+        let col = |i: usize| 2.5 + gap * i as f32;
+        let height = height.max(title + 5.0);
+        let home = height - 2.88; // two rows of foundations
+        let sea = ((home - title) * 0.55).min(1.3);
+        let mut spots: Vec<Spot> = SUITS
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| Spot {
+                x: side(i % 2),
+                y: home + 1.48 * (i / 2) as f32,
+                kind: PileKind::Foundation,
+                suit: Some(s),
+            })
+            .collect();
+        spots.extend((0..n).map(|i| Spot { x: col(i), y: 0.70, kind: PileKind::Tableau, suit: None }));
+        TableLayout {
+            spots,
+            width: col(n - 1) + 1.12,
+            height,
+            info: [side(0), title + sea, 2.08, home - title - sea],
+            harbour: [side(0), title, 2.08, sea],
+        }
+    }
+
     /// May the player pick up the cards from `start` to the top of `pile`?
     pub fn can_pick(&self, pile: usize, start: usize) -> bool {
         pile >= COLS && self.pile(pile).is_some_and(|p| start + 1 == p.len())
@@ -588,18 +623,26 @@ mod tests {
     }
 
     #[test]
-    fn the_phone_table_fits_its_width_and_nothing_overlaps() {
+    fn the_touch_tables_fit_and_nothing_overlaps() {
         for deck in Deck::ALL {
-            let t = Capsize::new(deck, 1).layout_tall();
-            assert_eq!(t.spots.len(), COLS + deck.columns());
-            let mut areas: Vec<[f32; 4]> = t.spots.iter().map(|s| [s.x, s.y, 1.0, 1.4]).collect();
-            areas.extend([t.info, t.harbour]);
-            for (i, a) in areas.iter().enumerate() {
-                assert!(a[0] >= 0.0 && a[0] + a[2] <= t.width && a[1] + a[3] <= t.height);
-                for b in &areas[i + 1..] {
-                    let apart =
-                        a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1];
-                    assert!(apart, "{a:?} and {b:?} overlap");
+            let game = Capsize::new(deck, 1);
+            // (The wide one as on a phone, on a tablet, and with hardly any room.)
+            for t in [
+                game.layout_tall(),
+                game.layout_wide(6.4, 1.0),
+                game.layout_wide(8.6, 1.35),
+                game.layout_wide(0.0, 0.5),
+            ] {
+                assert_eq!(t.spots.len(), COLS + deck.columns());
+                let mut areas: Vec<[f32; 4]> = t.spots.iter().map(|s| [s.x, s.y, 1.0, 1.4]).collect();
+                areas.extend([t.info, t.harbour]);
+                for (i, a) in areas.iter().enumerate() {
+                    assert!(a[0] >= 0.0 && a[0] + a[2] <= t.width && a[1] + a[3] <= t.height + 0.001);
+                    for b in &areas[i + 1..] {
+                        let apart =
+                            a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1];
+                        assert!(apart, "{a:?} and {b:?} overlap");
+                    }
                 }
             }
         }

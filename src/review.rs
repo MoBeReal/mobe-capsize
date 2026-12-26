@@ -1,7 +1,7 @@
 //! Looking back over a game: which moves cost a flip or the win, and what would have been
 //! better. A game or its best solution can be stepped through on the table.
 
-use crate::board::{tall, Area, Board};
+use crate::board::{tall, touch, wide, Area, Board};
 use crate::draw::*;
 use crate::effects::{CascadeState, Fx};
 use crate::sound::Sfx;
@@ -327,11 +327,22 @@ impl App {
             (Key::Forward, "Next", 1.0),
         ];
         if !v.best && v.at + 1 < v.line.len() {
-            keys.push((Key::Resume, "Play from here", if tall() { 1.7 } else { 2.0 }));
+            keys.push((Key::Resume, if wide() { "Play on" } else { "Play from here" }, if tall() { 1.7 } else { 2.0 }));
         }
         keys.push((Key::Done, "Done", 1.0));
         let u = b.ui;
         let gap = 6.0 * u;
+        if wide() {
+            // Down the right side, in place of the game's own buttons.
+            let h = ((screen_height() - 6.0 * gap) / 5.0).min(56.0 * u);
+            let (x, w, n) = (b.right + gap, screen_width() - b.right - 2.0 * gap, keys.len());
+            let y = |i: usize| screen_height() - (n - i) as f32 * (h + gap);
+            return keys
+                .into_iter()
+                .enumerate()
+                .map(|(i, (key, label, _))| (key, Area { x, y: y(i), w, h }, label))
+                .collect();
+        }
         let parts: f32 = keys.iter().map(|k| k.2).sum();
         let gaps = gap * (keys.len() + 1) as f32;
         // Across the bottom of a phone; at the right of a window.
@@ -383,7 +394,7 @@ impl App {
         let u = b.ui;
         let keys = self.viewer_keys(b);
         let caption = self.viewer_caption();
-        if tall() {
+        if touch() {
             self.draw_pill(b, &caption);
         } else {
             let y = screen_height() - 56.0 * u;
