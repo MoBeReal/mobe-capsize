@@ -85,6 +85,10 @@ pub struct Settings {
     pub four_colour: bool,
     pub large_text: bool,
     pub card_style: CardStyle,
+    /// Look for a newer version when the game starts.
+    pub updates: bool,
+    /// The last new version the player was told about, so that it's only offered once.
+    pub update_seen: String,
 }
 
 impl Default for Settings {
@@ -106,6 +110,8 @@ impl Default for Settings {
             four_colour: false,
             large_text: false,
             card_style: if crate::board::touch() { CardStyle::Auto } else { CardStyle::Classic },
+            updates: true,
+            update_seen: String::new(),
         }
     }
 }
@@ -212,6 +218,8 @@ pub fn to_text(s: &Settings, st: &Stats) -> String {
         ("four_colour", on_off(s.four_colour).to_string()),
         ("large_text", on_off(s.large_text).to_string()),
         ("cards", s.card_style.name().to_string()),
+        ("updates", on_off(s.updates).to_string()),
+        ("update_seen", s.update_seen.clone()),
         ("daily_last", st.daily_last.to_string()),
         ("daily_streak", st.daily_streak.to_string()),
         ("daily_best", st.daily_best.to_string()),
@@ -284,6 +292,8 @@ pub fn from_text(text: &str) -> (Settings, Stats) {
             "large_text" => s.large_text = on,
             "cards" => s.card_style = CardStyle::from_name(v),
             "card_style" => s.card_style = older_card_style(v, crate::board::touch()),
+            "updates" => s.updates = on,
+            "update_seen" => s.update_seen = v.to_string(),
             "daily_last" => st.daily_last = v.parse().unwrap_or(0),
             "daily_streak" => st.daily_streak = v.parse().unwrap_or(0),
             "daily_best" => st.daily_best = v.parse().unwrap_or(0),
@@ -552,6 +562,8 @@ mod tests {
             back: 2,
             four_colour: true,
             card_style: CardStyle::LargeIndex,
+            updates: false,
+            update_seen: "0.8.0".to_string(),
             ..Default::default()
         };
         let mut st = Stats::default();

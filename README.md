@@ -10,7 +10,7 @@ Get the latest `MoBeCapsize-…-windows-x64.exe` from [Releases](https://github.
 
 ### Android
 
-The same release page has `MoBeCapsize-…-android.apk`, for phones and tablets with Android 8 or later (64-bit ARM, which is nearly all of them). Download it on the phone and open it; Android asks for permission to install apps from your browser the first time. The app needs no permissions and doesn't use the internet.
+The same release page has `MoBeCapsize-…-android.apk`, for phones and tablets with Android 8 or later (64-bit ARM, which is nearly all of them). Download it on the phone and open it; Android asks for permission to install apps from your browser the first time. It only uses the internet to look for updates.
 
 ![A deal on a phone](docs/phone.png)
 
@@ -21,6 +21,15 @@ Turn the phone or tablet sideways to play wide, with the buttons down the right 
 ![A deal on a tablet held sideways](docs/tablet.png)
 
 With **Card style** on **Auto** (in Settings), the cards have pips and pictures like a real deck on a tablet, and large corners on a phone, where they're smaller.
+
+### Updates
+
+The game looks for a newer version on this page when it starts, and offers it once. After that, a yellow dot on the Settings button is the reminder. **Settings** shows which version you have; press it to look for updates yourself, or to turn off looking at the start.
+
+- On **Windows**, the game downloads the new version, takes its own place and restarts. The file keeps its name, even if that has an older version number in it.
+- On **Android**, it downloads the new version and Android asks you to confirm. The first time, it also asks you to allow the game to install apps. Then the game closes: open it again to play on.
+
+Your game in progress, settings and statistics are kept. Versions before 0.7.0 can't update themselves, so download 0.7.0 by hand.
 
 ## Build it yourself
 
@@ -92,9 +101,10 @@ The game is small enough to settle completely, so "Winnable", "Can't be won" and
 - `src/panels.rs`, `src/settings.rs`: the panels; settings and statistics.
 - `src/review.rs`: looking back over a game, and stepping through it on the table.
 - `src/saved.rs`: the game in progress as text.
+- `src/updates.rs`, `src/windows.rs`: the version, and updating to a newer one.
 - `src/effects.rs`, `src/sound.rs`: particles, the win cascade, music and sounds.
 - `src/icon.rs`, `build.rs`: the icon.
-- `src/android.rs`, `android/`: the Android app: its small Java part, and the script that builds it.
+- `src/android.rs`, `android/`: the Android app: its small Java part (which also does the updating there), and the script that builds it.
 - `assets/`: the fonts (DejaVu Sans Bold; Lilita One and Nunito Sans for the "How to play" page) and their licences.
 
 ## License

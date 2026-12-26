@@ -7,6 +7,7 @@ use crate::board::{touch, wide, Area, Board};
 use crate::draw::*;
 use crate::settings::{self, Animations, CardStyle};
 use crate::sound::Sfx;
+use crate::updates::{self, State};
 use crate::{format_time, review, App, Next, Panel};
 use macroquad::prelude::*;
 use mobe_capsize::game::{Deck, Level};
@@ -56,6 +57,10 @@ pub enum Action {
     Review,
     WatchBest,
     ShowSlip(usize),
+    CheckUpdates(bool),
+    LookForUpdate,
+    Update,
+    ReleasePage,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -413,7 +418,38 @@ impl App {
                     &[("Normal", Action::Large(false), !s.large_text), ("Large", Action::Large(true), s.large_text)],
                 );
                 r.gap(4.0);
-                r.buttons(&[("Close", Action::Close, false)]);
+                let update = self.updates.release.as_ref();
+                let version = match update {
+                    Some(new) => format!("Update to {}", new.version),
+                    None => format!("Version {}", updates::VERSION),
+                };
+                r.buttons(&[
+                    (&version, Action::Open(Panel::Updates), update.is_some()),
+                    ("Close", Action::Close, false),
+                ]);
+                r.finish(panel)
+            }
+            Panel::Updates => {
+                let panel = self.panel_area(b, 440.0, 300.0);
+                let mut r = Rows::new(b, &panel);
+                r.title(&format!("MoBe Capsize {}", updates::VERSION));
+                r.note(&self.update_text());
+                r.gap(4.0);
+                if updates::supported() {
+                    r.on_off("Look for updates", s.updates, Action::CheckUpdates);
+                    let page = ("What's new", Action::ReleasePage, false);
+                    match &self.updates.state {
+                        State::Available => r.buttons(&[("Update now", Action::Update, true), page]),
+                        State::Failed(_) => {
+                            r.buttons(&[("Try again", Action::Update, true), ("Download page", page.1, false)])
+                        }
+                        State::Installing => r.buttons(&[("Ask again", Action::Update, false), page]),
+                        State::Looking | State::Downloading(_) | State::Ready => {}
+                        _ => r.buttons(&[("Look now", Action::LookForUpdate, false)]),
+                    }
+                }
+                let later = self.updates.state == State::Available;
+                r.buttons(&[(if later { "Later" } else { "Close" }, Action::Close, false)]);
                 r.finish(panel)
             }
             Panel::Stats => {
@@ -783,6 +819,10 @@ impl App {
             Action::Review => return self.open_review(),
             Action::WatchBest => return self.watch_best(),
             Action::ShowSlip(i) => return self.show_slip(i),
+            Action::CheckUpdates(on) => s.updates = on,
+            Action::LookForUpdate => return self.updates.look(),
+            Action::Update => return self.updates.install(),
+            Action::ReleasePage => return updates::open_page(),
             Action::Practice(on) => {
                 self.set_practice(on);
                 return;
@@ -834,6 +874,28 @@ impl App {
         self.save_settings();
     }
 
+    /// Where things stand, for the panel with the version.
+    fn update_text(&self) -> String {
+        let new = self.updates.release.as_ref().map_or("", |r| r.version.as_str());
+        match &self.updates.state {
+            _ if !updates::supported() => "New versions are on the game's page on GitHub.".into(),
+            State::Unknown => "New versions come from the game's page on GitHub.".into(),
+            State::Looking => "Looking for a newer version...".into(),
+            State::UpToDate => "This is the latest version.".into(),
+            State::Unreachable => "GitHub didn't answer. Check the internet connection, or try again later.".into(),
+            State::Available if touch() => format!(
+                "Version {new} is out. Android asks you to allow it, and then closes the game: open it again to play on. Your game and statistics are kept."
+            ),
+            State::Available => {
+                format!("Version {new} is out. The game restarts by itself, and your game and statistics are kept.")
+            }
+            State::Downloading(part) => format!("Downloading version {new}: {:.0}%", part * 100.0),
+            State::Installing => "Android asks whether to update. Once the game has closed, open it again.".into(),
+            State::Ready => format!("Version {new} is ready. You'll have it the next time you open the game."),
+            State::Failed(why) => why.clone(),
+        }
+    }
+
     // ----- Deals by number ---------------------------------------------------
 
     fn type_digit(&mut self, n: u8) {
@@ -875,6 +937,7 @@ impl App {
         match self.panel {
             Panel::Leave if enter => self.act(b, Action::Leave),
             Panel::Welcome if enter => self.panel = Panel::None,
+            Panel::Updates if enter && self.updates.state == State::Available => self.act(b, Action::Update),
             Panel::Number if enter => self.play_number(b),
             Panel::Number if ctrl && is_key_pressed(KeyCode::V) => self.paste_number(),
             Panel::Number if ctrl && is_key_pressed(KeyCode::C) && !self.lesson => self.copy_deal(),

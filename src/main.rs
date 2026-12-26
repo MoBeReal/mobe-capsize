@@ -28,6 +28,9 @@ mod review;
 mod saved;
 mod settings;
 mod sound;
+mod updates;
+#[cfg(windows)]
+mod windows;
 
 use board::{pointer, tall, touch, wide, Area, Board, Key, Placed, BUTTON_LABEL_SIZE, HEADER_LABELS};
 use draw::*;
@@ -41,6 +44,7 @@ use settings::{Animations, Settings, Stats};
 use sound::Sfx;
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
+use updates::Updates;
 
 // Timings, in seconds (shortened by the Animations setting).
 /// A card sliding to its place: a little longer for a longer way.
@@ -318,6 +322,8 @@ pub enum Panel {
     Calendar,
     /// Looking back over the game.
     Review,
+    /// The game's version, and updating it.
+    Updates,
 }
 
 /// A game to start.
@@ -474,6 +480,8 @@ pub struct App {
     sound_working: bool,
     sound_status: String,
     pending: Option<Pending>,
+    updates: Updates,
+    touched: bool, // the player has pressed something since the game was opened
 }
 
 impl App {
@@ -539,6 +547,8 @@ impl App {
             sound_working: true,
             sound_status: String::new(),
             pending: None,
+            updates: Updates::new(),
+            touched: false,
         };
         if let Some(seed) = seed {
             app.start(b, Next::Number(app.settings.deck, seed));
@@ -1706,6 +1716,7 @@ impl App {
             self.back_from_away(get_frame_time() as f64);
         }
         self.anims.retain(|a| !a.done(now));
+        self.keep_up_to_date();
 
         if self.viewer.is_some() {
             self.last_input = now;
@@ -1745,6 +1756,7 @@ impl App {
         if any_key || mouse_moved || is_mouse_button_pressed(MouseButton::Left) {
             self.last_input = now;
         }
+        self.touched |= any_key || is_mouse_button_pressed(MouseButton::Left);
         if self.paused_at.is_none()
             && self.started_at.is_some()
             && self.won_at.is_none()
@@ -1817,6 +1829,43 @@ impl App {
 
         self.run_effects(b, sounds);
         self.particles.update();
+    }
+
+    /// Look for a newer version now and then, and tell the player about it.
+    fn keep_up_to_date(&mut self) {
+        if self.settings.updates && self.updates.due() {
+            self.updates.look();
+        }
+        match self.updates.catch_up() {
+            Some(updates::Outcome::Found) => self.announce_update(),
+            Some(updates::Outcome::Ready) => {
+                self.save_current();
+                // Someone who went back to playing isn't interrupted.
+                if self.panel == Panel::Updates && updates::restart() {
+                    macroquad::miniquad::window::order_quit();
+                } else {
+                    self.say("The update is ready. You'll have it the next time you open the game.");
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Offer a new version, once. After that, a dot on the Settings button is the reminder.
+    fn announce_update(&mut self) {
+        let Some(release) = &self.updates.release else { return };
+        let version = release.version.clone();
+        if self.settings.update_seen == version || self.panel == Panel::Updates {
+            return;
+        }
+        if !self.touched && self.panel == Panel::None {
+            self.panel = Panel::Updates;
+        } else {
+            // In the middle of something, a panel would be in the way.
+            self.say(format!("Version {version} is out. You can update in Settings."));
+        }
+        self.settings.update_seen = version;
+        self.save_settings();
     }
 
     /// Leave this frame out of the time played.
@@ -2367,6 +2416,10 @@ impl App {
                     b.text_centered("?", area.x + area.w / 2.0, area.y + area.h / 2.0, size * 1.15, TEXT_LIGHT)
                 }
                 _ => b.text_centered(label, area.x + area.w / 2.0, area.y + area.h / 2.0, size, text_colour),
+            }
+            if *button == Button::Settings && self.updates.release.is_some() {
+                // A newer version is waiting there.
+                draw_circle(area.x + area.w - 5.0 * b.ui, area.y + 5.0 * b.ui, 5.0 * b.ui, HIGHLIGHT);
             }
         }
         if tall() {

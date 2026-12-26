@@ -1,6 +1,7 @@
 # Builds and tests the game on Windows for every push, and builds the Android app.
 # When a version tag such as v0.4.0 is pushed, it also publishes a GitHub release
-# with the .exe and the .apk attached.
+# with the .exe and the .apk attached, and latest.txt, from which the game learns that there
+# is a new version (src/updates.rs). That goes last, when both files are there.
 #
 # The app is signed with the key in the repository secret ANDROID_KEY. Without it, the app gets a throwaway key: fine for trying
 # it out, but it isn't added to releases.
@@ -20,6 +21,8 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    outputs:
+      size: ${{ steps.exe.outputs.size }}
     steps:
       - uses: actions/checkout@v5
 
@@ -29,6 +32,9 @@ jobs:
 
       - name: Test
         run: cargo test --release --locked
+
+      - name: Test downloading an update
+        run: cargo test --release --locked downloads_a_release -- --ignored
 
       - name: Build
         run: cargo build --release --locked
@@ -43,10 +49,12 @@ jobs:
           }
 
       - name: Name the .exe
+        id: exe
         shell: pwsh
         run: |
           $name = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "dev" }
           Copy-Item target/release/mobe-capsize.exe "MoBeCapsize-$name-windows-x64.exe"
+          "size=$((Get-Item target/release/mobe-capsize.exe).Length)" >> $env:GITHUB_OUTPUT
 
       # Every build's .exe can be downloaded from the run's page for 30 days.
       - uses: actions/upload-artifact@v4
@@ -109,8 +117,19 @@ jobs:
           path: MoBeCapsize-*-android.apk
           retention-days: 30
 
-      - name: Add it to the release
+      - name: Describe the release for the game's update check
+        run: |
+          apk=$(ls MoBeCapsize-*-android.apk)
+          {
+            echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+            echo "windows-x64.exe=${{ needs.windows.outputs.size }}"
+            echo "android.apk=$(stat -c %s "$apk")"
+          } | tee latest.txt
+
+      - name: Add both to the release
         if: startsWith(github.ref, 'refs/tags/v') && env.ANDROID_KEY != ''
         uses: softprops/action-gh-release@v2
         with:
-          files: MoBeCapsize-${{ github.ref_name }}-android.apk
+          files: |
+            MoBeCapsize-${{ github.ref_name }}-android.apk
+            latest.txt
