@@ -10,11 +10,17 @@ Get the latest `MoBeCapsize-…-windows-x64.exe` from [Releases](https://github.
 
 ### Android
 
-The same release page has `MoBeCapsize-…-android.apk`, for phones with Android 8 or later (64-bit ARM, which is nearly all of them). Download it on the phone and open it; Android asks for permission to install apps from your browser the first time. The app needs no permissions and doesn't use the internet.
+The same release page has `MoBeCapsize-…-android.apk`, for phones and tablets with Android 8 or later (64-bit ARM, which is nearly all of them). Download it on the phone and open it; Android asks for permission to install apps from your browser the first time. The app needs no permissions and doesn't use the internet.
 
 ![A deal on a phone](docs/phone.png)
 
-On a phone, tap a card to send it to the best place, or drag it. Tap the arrows above a column to turn it over. Back closes a panel.
+Tap a card to send it to the best place, or drag it. Tap the arrows above a column to turn it over. Back closes a panel.
+
+Turn the phone or tablet sideways to play wide, with the buttons down the right side. (Android's auto-rotate has to be on.)
+
+![A deal on a tablet held sideways](docs/tablet.png)
+
+With **Card style** on **Auto** (in Settings), the cards have pips and pictures like a real deck on a tablet, and large corners on a phone, where they're smaller.
 
 ## Build it yourself
 
@@ -29,7 +35,7 @@ On Windows, the program is written to `target\release\mobe-capsize.exe`. It's a 
 
 On Linux, install the ALSA development package first (`libasound2-dev` on Ubuntu).
 
-The Android app is the same program, with a small Java part around it, in the `android` folder. GitHub builds it with `android/build.sh`. To see the phone's layout in a window on a computer, set `CAPSIZE_PHONE` to a size first, for example `540x1065`.
+The Android app is the same program, with a small Java part around it, in the `android` folder. GitHub builds it with `android/build.sh`. To see the phone's layout in a window on a computer, set `CAPSIZE_PHONE` to a size first, for example `540x1065`, or `1065x540` for a phone held sideways. For a tablet, also set `CAPSIZE_DENSITY` to the number of pixels in one of Android's units: `1280x752` with a density of `1`, for example.
 
 ## Rules
 

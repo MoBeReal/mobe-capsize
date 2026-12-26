@@ -34,6 +34,9 @@ impl Animations {
 /// How card faces are drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CardStyle {
+    /// On a phone or tablet: Classic if the cards are large enough for it, or else Large
+    /// index (`style_for` in src/board.rs).
+    Auto,
     /// Like a real deck: pips, illustrated face cards, indices in two corners.
     Classic,
     /// One big suit symbol and a lettered frame: plain and easy to read when small.
@@ -45,6 +48,7 @@ pub enum CardStyle {
 impl CardStyle {
     pub fn name(self) -> &'static str {
         match self {
+            CardStyle::Auto => "auto",
             CardStyle::Classic => "classic",
             CardStyle::Simple => "simple",
             CardStyle::LargeIndex => "large",
@@ -53,6 +57,7 @@ impl CardStyle {
 
     pub fn from_name(name: &str) -> CardStyle {
         match name {
+            "auto" => CardStyle::Auto,
             "simple" => CardStyle::Simple,
             "large" => CardStyle::LargeIndex,
             _ => CardStyle::Classic,
@@ -100,8 +105,7 @@ impl Default for Settings {
             back: 0,
             four_colour: false,
             large_text: false,
-            // On a phone the cards are small, so their corners need to be large.
-            card_style: if crate::board::touch() { CardStyle::LargeIndex } else { CardStyle::Classic },
+            card_style: if crate::board::touch() { CardStyle::Auto } else { CardStyle::Classic },
         }
     }
 }
@@ -207,7 +211,7 @@ pub fn to_text(s: &Settings, st: &Stats) -> String {
         ("back", s.back.to_string()),
         ("four_colour", on_off(s.four_colour).to_string()),
         ("large_text", on_off(s.large_text).to_string()),
-        ("card_style", s.card_style.name().to_string()),
+        ("cards", s.card_style.name().to_string()),
         ("daily_last", st.daily_last.to_string()),
         ("daily_streak", st.daily_streak.to_string()),
         ("daily_best", st.daily_best.to_string()),
@@ -278,7 +282,8 @@ pub fn from_text(text: &str) -> (Settings, Stats) {
             "back" => s.back = v.parse().unwrap_or(0),
             "four_colour" => s.four_colour = on,
             "large_text" => s.large_text = on,
-            "card_style" => s.card_style = CardStyle::from_name(v),
+            "cards" => s.card_style = CardStyle::from_name(v),
+            "card_style" => s.card_style = older_card_style(v, crate::board::touch()),
             "daily_last" => st.daily_last = v.parse().unwrap_or(0),
             "daily_streak" => st.daily_streak = v.parse().unwrap_or(0),
             "daily_best" => st.daily_best = v.parse().unwrap_or(0),
@@ -293,6 +298,15 @@ pub fn from_text(text: &str) -> (Settings, Stats) {
         st.daily_won = (0..st.daily_streak.clamp(1, 1000) as i64).map(|i| from_days(last - i)).collect();
     }
     (s, st)
+}
+
+/// The card style in a file from before version 0.6. Large was what every phone and tablet
+/// started with then, so there it doesn't mean that somebody chose it.
+fn older_card_style(name: &str, touch: bool) -> CardStyle {
+    match CardStyle::from_name(name) {
+        CardStyle::LargeIndex if touch => CardStyle::Auto,
+        chosen => chosen,
+    }
 }
 
 fn set_game_stat(g: &mut GameStats, field: &str, v: &str) {
@@ -566,6 +580,14 @@ mod tests {
     fn damaged_lines_are_ignored() {
         let (s, _) = from_text("deck=huge\nlevel=9\nnonsense\nsound=off\n");
         assert_eq!((s.deck, s.level, s.sound), (Deck::Short, Level::Par(2), false));
+    }
+
+    #[test]
+    fn card_styles_from_older_files() {
+        assert_eq!(older_card_style("large", true), CardStyle::Auto);
+        assert_eq!(older_card_style("large", false), CardStyle::LargeIndex);
+        assert_eq!(older_card_style("simple", true), CardStyle::Simple);
+        assert_eq!(from_text("cards=large\n").0.card_style, CardStyle::LargeIndex);
     }
 
     #[test]

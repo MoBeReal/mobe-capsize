@@ -15,6 +15,16 @@ extern "C" fn quad_main() {
     crate::main();
 }
 
+/// `MainActivity.setDensity()`: how many pixels make one of Android's units.
+#[no_mangle]
+extern "C" fn Java_io_github_mobereal_capsize_MainActivity_setDensity(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    density: f32,
+) {
+    crate::board::set_density(density);
+}
+
 /// `MainActivity.canGoBack()`: whether the game wants the Back button for itself.
 #[no_mangle]
 extern "C" fn Java_io_github_mobereal_capsize_MainActivity_canGoBack(

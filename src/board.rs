@@ -3,10 +3,12 @@
 //! so the table adapts when the window is resized.
 
 use crate::draw::Style;
+use crate::settings::CardStyle;
 use macroquad::prelude::*;
 use mobe_capsize::game::{Capsize, PileKind, TableLayout};
 use mobe_capsize::Card;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Whether the game is played with fingers. (To try the phone version on a computer, set
 /// CAPSIZE_PHONE to a window size, such as 540x1065.)
@@ -26,6 +28,54 @@ pub fn phone_size() -> Option<(i32, i32)> {
 /// A phone held upright: the table and the buttons are arranged for a tall, narrow screen.
 pub fn tall() -> bool {
     touch() && screen_height() > screen_width() * 1.15
+}
+
+/// A phone or tablet held sideways: height is scarce there, so the buttons go down the right
+/// side, and the boats and foundations down the left.
+pub fn wide() -> bool {
+    touch() && !tall()
+}
+
+/// How many of the screen's pixels make one of Android's units (160 to an inch, whatever the
+/// screen). The app sets it; without it, the screen is taken for a phone's.
+static DENSITY: AtomicU32 = AtomicU32::new(0);
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn set_density(density: f32) {
+    DENSITY.store(density.to_bits(), Ordering::Relaxed);
+}
+
+fn density() -> f32 {
+    let density = f32::from_bits(DENSITY.load(Ordering::Relaxed));
+    if density > 0.0 {
+        return density;
+    }
+    static TRIAL: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let trial = *TRIAL.get_or_init(|| std::env::var("CAPSIZE_DENSITY").ok()?.parse().ok().filter(|d| *d > 0.0));
+    trial.unwrap_or(screen_width().min(screen_height()) / 360.0)
+}
+
+/// Whether the detailed cards are easy to read, on a screen this size (its narrow side) with
+/// cards this wide, both in Android's units. Every tablet's screen is large enough, even less
+/// the bars at its edges, and no phone's is.
+fn roomy(narrow_side: f32, card: f32) -> bool {
+    narrow_side >= 500.0 && card >= 60.0
+}
+
+/// The style to draw cards in, for cards `cw` wide.
+fn style_for(chosen: CardStyle, cw: f32) -> CardStyle {
+    match chosen {
+        CardStyle::Auto if !touch() => CardStyle::Classic,
+        CardStyle::Auto => {
+            let d = density();
+            if roomy(screen_width().min(screen_height()) / d, cw / d) {
+                CardStyle::Classic
+            } else {
+                CardStyle::LargeIndex
+            }
+        }
+        other => other,
+    }
 }
 
 /// Where the mouse or the finger is. A lifted finger isn't anywhere, so nothing stays lit
@@ -109,14 +159,16 @@ fn header_natural_width(font: &Font) -> f32 {
 /// A phone's window is measured in the screen's own tiny pixels instead, so there everything
 /// follows from the screen's narrow side, taken as 360 units across.
 pub fn ui_scale(font: &Font, large: bool) -> f32 {
-    let base = if touch() { screen_width().min(screen_height()) / 360.0 } else { 1.0 };
-    if tall() {
-        return (base * if large { 1.1 } else { 1.0 }).min(screen_height() / 630.0);
+    if touch() {
+        let base = screen_width().min(screen_height()) / 360.0 * if large { 1.1 } else { 1.0 };
+        // (Sideways, the panels need all of the height, so Large text can't add to it.)
+        let (w, h) = if tall() { (320.0, 630.0) } else { (560.0, 360.0) };
+        return base.min(screen_width() / w).min(screen_height() / h);
     }
-    let wanted: f32 = base * if large { 1.2 } else { 1.0 };
+    let wanted: f32 = if large { 1.2 } else { 1.0 };
     let fit_width = screen_width() / header_natural_width(font);
     let fit_height = screen_height() / 680.0; // the tallest panel (Settings) plus the header
-    wanted.min(fit_width).min(fit_height).max(0.6 * base)
+    wanted.min(fit_width).min(fit_height).max(0.6)
 }
 
 /// Round a position to the nearest whole pixel of the screen. Drawing positions are in
@@ -126,6 +178,11 @@ pub fn snap(v: f32) -> f32 {
     (v * d).round() / d
 }
 
+/// How wide the strip of buttons beside the table is on a wide screen, and how high the deal's
+/// name above the boats, at normal size.
+pub const RAIL_W: f32 = 92.0;
+const WIDE_TITLE_H: f32 = 54.0;
+
 pub struct Board<'a> {
     pub cw: f32, // card width
     pub ch: f32, // card height
@@ -133,6 +190,7 @@ pub struct Board<'a> {
     pub header_h: f32,
     pub toolbar_h: f32, // the row of buttons at the bottom of a phone's screen
     pub bottom: f32,    // columns stop here, leaving room for messages
+    pub right: f32,     // the table stops here: beside it are the buttons of a wide screen
     origin: Vec2,
     unit_x: f32, // pixels per card width, across (may spread wider than a card)
     pub layout: TableLayout,
@@ -143,6 +201,9 @@ pub struct Board<'a> {
 impl<'a> Board<'a> {
     pub fn new(font: &'a Font, game: &Capsize, style: Style) -> Board<'a> {
         let ui = ui_scale(font, style.large_text);
+        if wide() {
+            return Board::new_wide(font, game, style, ui);
+        }
         let (sw, sh) = (screen_width(), screen_height());
         let header_h = 48.0 * ui;
         let toolbar_h = if tall() { 62.0 * ui } else { 0.0 };
@@ -153,7 +214,26 @@ impl<'a> Board<'a> {
         // If the height decides the card size, spread the piles out a little across the width.
         let unit_x = cw * (sw / (layout.width * cw)).clamp(1.0, 1.3);
         let origin = vec2((sw - layout.width * unit_x) / 2.0, top);
-        Board { cw, ch: cw * 1.4, ui, header_h, toolbar_h, bottom, origin, unit_x, layout, font, style }
+        let style = Style { card_style: style_for(style.card_style, cw), ..style };
+        Board { cw, ch: cw * 1.4, ui, header_h, toolbar_h, bottom, right: sw, origin, unit_x, layout, font, style }
+    }
+
+    fn new_wide(font: &'a Font, game: &Capsize, style: Style, ui: f32) -> Board<'a> {
+        let (sh, right) = (screen_height(), screen_width() - RAIL_W * ui);
+        let (top, bottom) = (8.0 * ui, sh - 34.0 * ui);
+        // Small enough that a column of nine still shows every rank.
+        let cw = (right / game.layout_wide(0.0, 0.0).width).min((bottom - top) / 5.9);
+        let layout = game.layout_wide((sh - 2.0 * top) / cw, WIDE_TITLE_H * ui / cw);
+        let unit_x = cw * (right / (layout.width * cw)).clamp(1.0, 1.3);
+        let origin = vec2((right - layout.width * unit_x) / 2.0, top);
+        let style = Style { card_style: style_for(style.card_style, cw), ..style };
+        let (header_h, toolbar_h) = (0.0, 0.0);
+        Board { cw, ch: cw * 1.4, ui, header_h, toolbar_h, bottom, right, origin, unit_x, layout, font, style }
+    }
+
+    /// On a wide screen: where the deal's name goes, above the boats.
+    pub fn title_area(&self) -> Area {
+        Area { y: self.origin.y, h: WIDE_TITLE_H * self.ui, ..self.harbour_area() }
     }
 
     /// Top-left corner of a pile's place.
@@ -174,7 +254,7 @@ impl<'a> Board<'a> {
     /// Spacing between cards in a column: enough to show the whole suit symbol in the
     /// corner, since suits are what matters here.
     pub fn step(&self) -> f32 {
-        self.ch * if tall() { 0.46 } else { 0.31 }
+        self.ch * if touch() { 0.46 } else { 0.31 }
     }
 
     /// Where each card of a pile is drawn: foundations stack up, columns spread down
@@ -194,7 +274,14 @@ impl<'a> Board<'a> {
     /// The button above a column that turns it over.
     pub fn flip_area(&self, pile: usize) -> Area {
         let p = self.spot(pile);
-        let (w, h) = if tall() { (self.cw, self.cw * 0.80) } else { (self.cw * 0.62, self.cw * 0.40) };
+        let (w, h) = if tall() {
+            (1.0, 0.80)
+        } else if wide() {
+            (1.0, 0.62)
+        } else {
+            (0.62, 0.40)
+        };
+        let (w, h) = (w * self.cw, h * self.cw);
         Area { x: p.x + (self.cw - w) / 2.0, y: p.y - h - self.cw * 0.08, w, h }
     }
 
@@ -303,10 +390,23 @@ impl<'a> Board<'a> {
 
     /// Text centred in an area, shrunk if it doesn't fit.
     pub fn text_fit(&self, text: &str, area: &Area, size: f32, color: Color) {
-        let room = area.w - if tall() { 6.0 } else { 12.0 } * self.ui;
+        let room = area.w - if touch() { 6.0 } else { 12.0 } * self.ui;
         let w = self.text_size(text, size).width;
         let size = if w > room && w > 0.0 { size * room / w } else { size };
         let c = area.centre();
         self.text_centered(text, c.x, c.y, size, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detailed_cards_are_for_tablets() {
+        // The narrow side of the screen, and a card's width, both ways round.
+        assert!(!roomy(360.0, 46.0) && !roomy(430.0, 64.0), "phones");
+        assert!(roomy(752.0, 112.0) && roomy(800.0, 103.0), "a large tablet");
+        assert!(roomy(528.0, 79.0) && !roomy(600.0, 56.0), "a small one, with small cards when upright");
     }
 }

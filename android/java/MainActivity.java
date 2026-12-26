@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,6 +33,9 @@ public class MainActivity extends Activity {
     /** Whether the game has a panel to close with the Back button (src/android.rs). */
     static native boolean canGoBack();
 
+    /** How fine the screen is, for the game to know how large its cards really are. */
+    static native void setDensity(float density);
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -41,6 +45,7 @@ public class MainActivity extends Activity {
         } catch (ErrnoException e) {
             // The game still plays, but can't remember anything.
         }
+        setDensity(getResources().getDisplayMetrics().density);
         GameSurface game = new GameSurface(this);
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundResource(R.color.dark_sea);
@@ -57,6 +62,13 @@ public class MainActivity extends Activity {
         setContentView(frame);
         game.requestFocus();
         QuadNative.activityOnCreate(this);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        // A foldable's two screens can differ, and the size of everything is a phone setting.
+        setDensity(getResources().getDisplayMetrics().density);
     }
 
     @Override

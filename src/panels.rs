@@ -3,7 +3,7 @@
 //! Each panel is described as a list of widgets (where they are and what they do);
 //! the same list is used to draw it and to handle clicks, so the two always agree.
 
-use crate::board::{tall, touch, Area, Board};
+use crate::board::{touch, wide, Area, Board};
 use crate::draw::*;
 use crate::settings::{self, Animations, CardStyle};
 use crate::sound::Sfx;
@@ -97,23 +97,50 @@ struct Rows<'a, 'b> {
     y: f32,
     u: f32,
     out: Vec<Widget>,
+    /// The bottom of the first column, once the second one has begun.
+    first: Option<f32>,
 }
 
+/// Between the two columns of a panel on a wide screen.
+const COLUMN_GAP: f32 = 20.0;
 const NOTE_SIZE: f32 = 14.5;
 const SLIDER_VALUE_W: f32 = 62.0;
 
 impl<'a, 'b> Rows<'a, 'b> {
     fn new(b: &'a Board<'b>, panel: &Area) -> Rows<'a, 'b> {
         let u = b.ui;
-        let side = if tall() { 14.0 } else { 22.0 } * u;
-        Rows { b, x: panel.x + side, w: panel.w - 2.0 * side, y: panel.y + 16.0 * u, u, out: Vec::new() }
+        let side = if touch() { 14.0 } else { 22.0 } * u;
+        Rows { b, x: panel.x + side, w: panel.w - 2.0 * side, y: panel.y + 16.0 * u, u, out: Vec::new(), first: None }
+    }
+
+    /// Rows for a long panel. On a wide screen it has two columns: the first takes `share` of
+    /// the width, and the second starts at `next_column`.
+    fn in_columns(b: &'a Board<'b>, panel: &Area, share: f32) -> Rows<'a, 'b> {
+        let mut r = Rows::new(b, panel);
+        if wide() {
+            r.w = (r.w - COLUMN_GAP * r.u) * share;
+            r.y = panel.y + 10.0 * r.u;
+        }
+        r
+    }
+
+    /// The rows from here on go in the second column, if there is one.
+    fn next_column(&mut self, panel: &Area) {
+        if wide() {
+            self.first = Some(self.y);
+            let end = 2.0 * panel.x + panel.w - self.x; // the margins are the same
+            self.x += self.w + COLUMN_GAP * self.u;
+            self.w = end - self.x;
+            self.y = panel.y + 14.0 * self.u;
+        }
     }
 
     /// The finished panel: as tall as its contents, centred below the header.
     fn finish(mut self, panel: Area) -> (Area, Vec<Widget>) {
-        let h = self.y - panel.y + 10.0 * self.u;
+        let end = self.first.map_or(self.y + 10.0 * self.u, |first| self.y.max(first) + 4.0 * self.u);
+        let h = end - panel.y;
         let room = screen_height() - self.b.header_h;
-        let y = self.b.header_h + ((room - h) / 2.0).max(8.0 * self.u);
+        let y = self.b.header_h + ((room - h) / 2.0).max(if wide() { 2.0 } else { 8.0 } * self.u);
         let shift = y - panel.y;
         for w in &mut self.out {
             w.area.y += shift;
@@ -156,7 +183,7 @@ impl<'a, 'b> Rows<'a, 'b> {
     /// A label on the left and a choice of options on the right.
     fn choice(&mut self, label: &str, items: &[(&str, Action, bool)]) {
         let h = (30.0 + taller()) * self.u;
-        let label_w = self.w * if tall() { 0.42 } else { 0.46 };
+        let label_w = self.w * if touch() { 0.42 } else { 0.46 };
         self.push(Area { x: self.x, y: self.y, w: label_w, h }, Look::Label, label, Action::Nothing);
         let gap = 5.0 * self.u;
         let room = self.w - label_w;
@@ -188,7 +215,7 @@ impl<'a, 'b> Rows<'a, 'b> {
 
     fn swatches(&mut self, label: &str, count: usize, selected: usize, backs: bool) {
         let h = 34.0 * self.u;
-        let label_w = self.w * if tall() { 0.42 } else { 0.46 };
+        let label_w = self.w * if touch() { 0.42 } else { 0.46 };
         self.push(Area { x: self.x, y: self.y, w: label_w, h }, Look::Label, label, Action::Nothing);
         let gap = 6.0 * self.u;
         let room = self.w - label_w;
@@ -270,6 +297,17 @@ impl<'a, 'b> Rows<'a, 'b> {
         self.y += 6.0 * (h + gap) + 4.0 * self.u;
     }
 
+    /// The moves that went wrong, in the review.
+    fn slips(&mut self, slips: &[String]) {
+        for (i, text) in slips.iter().enumerate() {
+            if i == review::MOST_SHOWN {
+                self.note(&format!("... and {} more after that.", slips.len() - i));
+                break;
+            }
+            self.note_button(text, "Show", Action::ShowSlip(i));
+        }
+    }
+
     fn gap(&mut self, px: f32) {
         self.y += px * self.u;
     }
@@ -285,6 +323,11 @@ fn taller() -> f32 {
 }
 
 impl App {
+    /// The frame of a panel with two columns on a wide screen, which otherwise is `width` wide.
+    fn long_panel_area(&self, b: &Board, width: f32, height: f32) -> Area {
+        self.panel_area(b, if wide() { 740.0 } else { width }, height)
+    }
+
     /// The panel's frame: centred below the header, as tall as it needs.
     fn panel_area(&self, b: &Board, width: f32, height: f32) -> Area {
         let (sw, sh) = (screen_width(), screen_height());
@@ -297,8 +340,8 @@ impl App {
         let s = &self.settings;
         match self.panel {
             Panel::Game => {
-                let panel = self.panel_area(b, 440.0, 450.0);
-                let mut r = Rows::new(b, &panel);
+                let panel = self.long_panel_area(b, 440.0, 450.0);
+                let mut r = Rows::in_columns(b, &panel, 0.5);
                 r.title("New game");
                 let fresh = self.daily.is_none();
                 r.buttons(&Deck::ALL.map(|d| (d.name(), Action::Deck(d), fresh && d == s.deck)));
@@ -306,15 +349,16 @@ impl App {
                 r.note("Calm deals need 1 flip, Choppy 2, Rough 3 and Storm all 4. Any is a deal of any kind that can be won.");
                 r.gap(4.0);
                 r.on_off(
-                    if tall() { "Unlimited flips" } else { "Practice: unlimited flips" },
+                    if touch() { "Unlimited flips" } else { "Practice: unlimited flips" },
                     s.practice,
                     Action::Practice,
                 );
-                r.note(if tall() {
+                r.note(if touch() {
                     "Practice games aren't counted in the statistics."
                 } else {
                     "Practice games aren't counted in the statistics. You can switch in the middle of a game."
                 });
+                r.next_column(&panel);
                 r.gap(6.0);
                 r.buttons(&[("Deal", Action::NewGame, false), ("Restart deal", Action::Restart, false)]);
                 let today = settings::today();
@@ -331,12 +375,12 @@ impl App {
                 r.finish(panel)
             }
             Panel::Settings => {
-                let panel = self.panel_area(b, 560.0, 640.0);
-                let mut r = Rows::new(b, &panel);
+                let panel = self.long_panel_area(b, 560.0, 640.0);
+                let mut r = Rows::in_columns(b, &panel, 0.5);
                 r.title("Settings");
                 r.on_off("Show if winnable", s.show_winnable, Action::ShowWinnable);
                 r.on_off(
-                    if tall() { "Cards go home" } else { "Auto-move to foundations" },
+                    if touch() { "Cards go home" } else { "Auto-move to foundations" },
                     s.auto_move,
                     Action::AutoMove,
                 );
@@ -351,15 +395,17 @@ impl App {
                     ],
                 );
                 r.on_off("Win celebration", s.celebration, Action::Celebration);
+                r.next_column(&panel);
                 r.swatches("Table colour", TABLE_COLOURS.len(), s.table, false);
-                r.choice(
-                    "Card style",
-                    &[
-                        ("Classic", Action::CardStyle(CardStyle::Classic), s.card_style == CardStyle::Classic),
-                        ("Simple", Action::CardStyle(CardStyle::Simple), s.card_style == CardStyle::Simple),
-                        ("Large", Action::CardStyle(CardStyle::LargeIndex), s.card_style == CardStyle::LargeIndex),
-                    ],
-                );
+                let styles = [
+                    ("Auto", CardStyle::Auto),
+                    ("Classic", CardStyle::Classic),
+                    ("Simple", CardStyle::Simple),
+                    ("Large", CardStyle::LargeIndex),
+                ]
+                .map(|(name, c)| (name, Action::CardStyle(c), s.card_style == c));
+                // (In a window on a computer, Classic always suits.)
+                r.choice("Card style", if touch() { &styles } else { &styles[1..] });
                 r.swatches("Card back", CARD_BACKS.len(), s.back, true);
                 r.on_off("Four-colour deck", s.four_colour, Action::FourColour);
                 r.choice(
@@ -371,8 +417,8 @@ impl App {
                 r.finish(panel)
             }
             Panel::Stats => {
-                let panel = self.panel_area(b, 440.0, 610.0);
-                let mut r = Rows::new(b, &panel);
+                let panel = self.long_panel_area(b, 440.0, 610.0);
+                let mut r = Rows::in_columns(b, &panel, 0.5);
                 let v = self.game.deck();
                 r.title(&format!("Statistics: {}", v.name().to_lowercase()));
                 let g = self.stats.get(v);
@@ -391,6 +437,7 @@ impl App {
                 if g.levels.iter().map(|l| l.played).sum::<u32>() < g.played {
                     r.note("Levels and hints are counted since version 0.5.");
                 }
+                r.next_column(&panel);
                 r.gap(3.0);
                 let st = &self.stats;
                 r.stat("Daily challenges won", st.daily_wins.to_string());
@@ -405,7 +452,7 @@ impl App {
                     } else {
                         "Click again to reset"
                     }
-                } else if tall() {
+                } else if touch() {
                     "Reset these"
                 } else {
                     "Reset these statistics"
@@ -447,8 +494,8 @@ impl App {
                 r.finish(panel)
             }
             Panel::Number => {
-                let panel = self.panel_area(b, 400.0, 560.0);
-                let mut r = Rows::new(b, &panel);
+                let panel = self.long_panel_area(b, 400.0, 560.0);
+                let mut r = Rows::in_columns(b, &panel, 0.5);
                 r.title("Deal by number");
                 if !self.lesson {
                     let this = format!("On the table: {} #{}", self.game.deck().name(), self.seed);
@@ -460,6 +507,7 @@ impl App {
                 let a = Area { x: r.x, y: r.y, w: r.w, h: 42.0 * r.u };
                 r.push(a, Look::Entry, self.number.as_str(), Action::Nothing);
                 r.gap(50.0);
+                r.next_column(&panel);
                 for row in [[1, 2, 3], [4, 5, 6], [7, 8, 9]] {
                     let names = row.map(|n: u8| n.to_string());
                     r.buttons(&[0, 1, 2].map(|i| (names[i].as_str(), Action::Digit(row[i]), false)));
@@ -474,11 +522,18 @@ impl App {
                 r.finish(panel)
             }
             Panel::Calendar => {
-                let panel = self.panel_area(b, 440.0, 500.0);
-                let mut r = Rows::new(b, &panel);
-                r.title(&settings::month_title(self.month));
+                let panel = self.long_panel_area(b, 440.0, 500.0);
+                let mut r = Rows::in_columns(b, &panel, 0.5);
+                let title = settings::month_title(self.month);
+                if !wide() {
+                    r.title(&title);
+                }
                 let today = settings::today();
                 r.month(self.month, today, self.daily, &self.stats);
+                r.next_column(&panel);
+                if wide() {
+                    r.title(&title);
+                }
                 r.note("Days you've won are marked with a boat. Earlier days can still be won, but the streak only counts challenges won on their own day.");
                 r.gap(2.0);
                 r.stat("Daily streak (best)", format!("{}  ({})", self.stats.daily_streak, self.stats.daily_best));
@@ -491,27 +546,31 @@ impl App {
                 r.finish(panel)
             }
             Panel::Review => {
-                let panel = self.panel_area(b, 500.0, 520.0);
-                let mut r = Rows::new(b, &panel);
-                r.title("Review");
                 let (summary, slips, best) = self.review_text();
+                // On a wide screen, a list of moves goes in a column of its own.
+                let beside = wide() && !slips.is_empty();
+                let panel =
+                    if beside { self.long_panel_area(b, 500.0, 520.0) } else { self.panel_area(b, 500.0, 520.0) };
+                let mut r = if beside { Rows::in_columns(b, &panel, 0.37) } else { Rows::new(b, &panel) };
+                r.title("Review");
                 r.note(&summary);
                 r.gap(4.0);
-                for (i, text) in slips.iter().enumerate() {
-                    if i == review::MOST_SHOWN {
-                        r.note(&format!("... and {} more after that.", slips.len() - i));
-                        break;
-                    }
-                    r.note_button(text, "Show", Action::ShowSlip(i));
+                if !beside {
+                    r.slips(&slips);
                 }
                 r.gap(2.0);
                 if best {
-                    r.buttons(&[("Watch the best solution", Action::WatchBest, false)]);
+                    let label = if beside { "Best solution" } else { "Watch the best solution" };
+                    r.buttons(&[(label, Action::WatchBest, false)]);
                     if self.watching_counts() {
                         r.note("Before you've won, watching it counts as a hint.");
                     }
                 }
                 r.buttons(&[("Close", Action::Close, false)]);
+                if beside {
+                    r.next_column(&panel);
+                    r.slips(&slips);
+                }
                 r.finish(panel)
             }
             Panel::Rules | Panel::None => (Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, Vec::new()),

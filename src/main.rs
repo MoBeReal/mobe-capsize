@@ -9,7 +9,8 @@
 //! V look back over the game, P pause, M music, S sound effects, F1 how to play, Esc close a panel or let go of a card.
 //!
 //! It is also an Android app (see the android folder): there, a finger does what the mouse
-//! does, and an upright screen has its own arrangement (`tall` in src/board.rs).
+//! does, and an upright screen and a wide one each have their own arrangement (`tall` and `wide` in
+//! src/board.rs).
 
 // In release builds on Windows, don't open a console window next to the game.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -28,7 +29,7 @@ mod saved;
 mod settings;
 mod sound;
 
-use board::{pointer, tall, touch, Area, Board, Key, Placed, BUTTON_LABEL_SIZE, HEADER_LABELS};
+use board::{pointer, tall, touch, wide, Area, Board, Key, Placed, BUTTON_LABEL_SIZE, HEADER_LABELS};
 use draw::*;
 use effects::{Cascade, CascadeState, Effect, Fx, Particles, Sounds};
 use macroquad::prelude::*;
@@ -1437,7 +1438,13 @@ impl App {
     // ----- Finding things under the mouse ----------------------------------
 
     fn buttons(&self, b: &Board) -> Vec<(Button, Area, String)> {
-        let mut buttons = if tall() { self.phone_buttons(b) } else { self.header_buttons(b) };
+        let mut buttons = if tall() {
+            self.phone_buttons(b)
+        } else if wide() {
+            self.rail_buttons(b)
+        } else {
+            self.header_buttons(b)
+        };
         if self.viewer.is_some() {
             // Only the sound: the rest is about the game being played.
             buttons.retain(|(button, _, _)| matches!(button, Button::Music | Button::Sound));
@@ -1482,6 +1489,35 @@ impl App {
             let w = (sw - gap * (n + 1) as f32) / n as f32;
             out.extend((0..n).map(|i| {
                 let area = Area { x: gap + i as f32 * (w + gap), y: sh - b.toolbar_h + 7.0 * u, w, h: 48.0 * u };
+                (BUTTONS[i], area, HEADER_LABELS[i].to_string())
+            }));
+        }
+        out
+    }
+
+    /// On a wide screen: the same buttons down the right side. Panels need the whole screen.
+    fn rail_buttons(&self, b: &Board) -> Vec<(Button, Area, String)> {
+        if self.panel != Panel::None {
+            return Vec::new();
+        }
+        let (sh, u) = (screen_height(), b.ui);
+        let gap = 6.0 * u;
+        let (x, w) = (b.right + gap, screen_width() - b.right - 2.0 * gap);
+        let small = [Button::Pause, Button::Stats, Button::Settings, Button::Help];
+        let half = (w - gap) / 2.0;
+        let mut out: Vec<_> = (0..4)
+            .map(|i| {
+                let (across, down) = ((i % 2) as f32, (i / 2) as f32);
+                let area =
+                    Area { x: x + across * (half + gap), y: gap + down * (36.0 * u + gap), w: half, h: 36.0 * u };
+                (small[i], area, String::new())
+            })
+            .collect();
+        if self.paused_at.is_none() {
+            // Up from the bottom, where the thumb is.
+            let h = ((sh - 72.0 * u - 8.0 * gap) / 5.0).min(56.0 * u);
+            out.extend((0..5).map(|i| {
+                let area = Area { x, y: sh - (5 - i) as f32 * (h + gap), w, h };
                 (BUTTONS[i], area, HEADER_LABELS[i].to_string())
             }));
         }
@@ -1799,6 +1835,15 @@ impl App {
         self.drag = None;
     }
 
+    /// The phone was turned, or the window resized: everything has a new place, so cards on
+    /// their way go straight there, and a held card goes back.
+    fn screen_changed(&mut self) {
+        self.anims.clear();
+        self.home_effects.clear();
+        self.drag = None;
+        self.slider = None;
+    }
+
     /// Whether the phone's Back button has something to close. If not, it leaves the game.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     fn can_go_back(&self) -> bool {
@@ -2061,8 +2106,8 @@ impl App {
 
         if self.pending.is_some() {
             self.draw_header(b, m);
-            let c = vec2(screen_width() / 2.0, screen_height() / 2.0);
-            let line = Area { x: 0.0, y: c.y - 20.0 * b.ui, w: screen_width(), h: 40.0 * b.ui };
+            let c = vec2(b.right / 2.0, screen_height() / 2.0);
+            let line = Area { x: 0.0, y: c.y - 20.0 * b.ui, w: b.right, h: 40.0 * b.ui };
             b.text_fit("Shuffling for the right deal...", &line, 24.0 * b.ui, TEXT_LIGHT);
             let dots = ((now * 3.0) as usize) % 4;
             b.text_centered(&".".repeat(dots), c.x, c.y + 30.0 * b.ui, 24.0 * b.ui, TEXT_SOFT);
@@ -2249,6 +2294,9 @@ impl App {
     fn draw_header(&self, b: &Board, m: Vec2) {
         let theme = b.style.theme;
         draw_rectangle(0.0, 0.0, screen_width(), b.header_h, theme.header);
+        if wide() && self.panel == Panel::None {
+            draw_rectangle(b.right, 0.0, screen_width() - b.right, screen_height(), theme.header);
+        }
         if self.shows_toolbar() {
             draw_rectangle(0.0, screen_height() - b.toolbar_h, screen_width(), b.toolbar_h, theme.header);
         }
@@ -2313,8 +2361,8 @@ impl App {
                 Button::Sound => draw_speaker(area, self.settings.sound, b.ui),
                 Button::Music => draw_music_note(area, self.settings.music, b.ui),
                 Button::Settings => draw_gear(area, b.ui, color),
-                Button::Stats if tall() => draw_bars(area, b.ui),
-                Button::Pause if tall() => draw_pause(area, self.paused_at.is_some(), b.ui),
+                Button::Stats if touch() => draw_bars(area, b.ui),
+                Button::Pause if touch() => draw_pause(area, self.paused_at.is_some(), b.ui),
                 Button::Help => {
                     b.text_centered("?", area.x + area.w / 2.0, area.y + area.h / 2.0, size * 1.15, TEXT_LIGHT)
                 }
@@ -2323,6 +2371,12 @@ impl App {
         }
         if tall() {
             self.draw_phone_title(b);
+            return;
+        }
+        if wide() {
+            if self.panel != Panel::Rules && self.pending.is_none() && self.paused_at.is_none() {
+                self.draw_wide_title(b);
+            }
             return;
         }
         // On the right: which deal this is.
@@ -2405,6 +2459,27 @@ impl App {
         }
     }
 
+    /// The same on a wide screen, above the boats: there is little room across, so the deal's
+    /// name takes two lines.
+    fn draw_wide_title(&self, b: &Board) {
+        let (area, u) = (b.title_area(), b.ui);
+        let number = format!("#{}", self.seed);
+        let (first, second) = match self.daily {
+            _ if self.lesson => ("Guided game", String::new()),
+            Some(d) => ("Daily challenge", settings::short_date(d)),
+            None if self.game.practice() => ("Practice", number),
+            None => (self.game.deck().name(), number),
+        };
+        let fit = |text: &str, size: f32, room: f32| size * (room / b.text_size(text, size).width.max(1.0)).min(1.0);
+        b.text(first, area.x, area.y + 12.0 * u, fit(first, 14.0 * u, area.w), TEXT_LIGHT);
+        b.text(&second, area.x, area.y + 28.0 * u, fit(&second, 14.0 * u, area.w), TEXT_LIGHT);
+        if let Some((label, colour, alpha)) = self.outlook_shown() {
+            let y = area.y + if second.is_empty() { 28.0 } else { 44.0 } * u;
+            draw_circle(area.x + 4.0 * u, y - 4.5 * u, 4.0 * u, with_alpha(colour, alpha));
+            b.text(label, area.x + 13.0 * u, y, fit(label, 13.0 * u, area.w - 13.0 * u), with_alpha(colour, alpha));
+        }
+    }
+
     /// Moves, par and time, beside the boats.
     fn draw_scoreboard(&self, b: &Board) {
         let area = b.info_area();
@@ -2418,7 +2493,7 @@ impl App {
         }
         lines.push(("Time", format_time(self.elapsed())));
         let texts: Vec<String> = lines.iter().map(|(l, v)| format!("{} {}", l, v)).collect();
-        let mut size = if tall() {
+        let mut size = if touch() {
             (15.0 * b.ui).min(area.h / (1.55 * texts.len() as f32))
         } else {
             (17.0 * b.ui).min(b.cw * 0.16)
@@ -2475,16 +2550,35 @@ impl App {
 
     /// A line of text at the bottom of the window.
     fn draw_pill(&self, b: &Board, text: &str) {
-        if tall() {
-            // In lines, so that the letters stay large enough to read.
-            let (u, size) = (b.ui, 15.0 * b.ui);
-            let lines = b.wrap(text, size, screen_width() - 48.0 * u);
+        if touch() {
+            // In lines, so that the letters stay large enough to read. On a wide screen it goes
+            // below the columns, where there is less height to spare.
+            let u = b.ui;
+            let (left, size, line_h) = if wide() {
+                let side = b.harbour_area();
+                (side.x + side.w, 13.0 * u, 16.0 * u)
+            } else {
+                (0.0, 15.0 * u, 19.0 * u)
+            };
+            let mut room = b.right - left - 48.0 * u;
+            let mut lines = b.wrap(text, size, room);
+            while wide() && lines.len() > 1 {
+                // Narrower, as long as it takes no more lines: no word is left on its own.
+                room -= 10.0 * u;
+                let closer = b.wrap(text, size, room);
+                if closer.len() > lines.len() {
+                    break;
+                }
+                lines = closer;
+            }
             let w = lines.iter().map(|l| b.text_size(l, size).width).fold(0.0, f32::max) + 28.0 * u;
-            let h = (lines.len() as f32 * 19.0 + 11.0) * u;
-            let (x, y) = ((screen_width() - w) / 2.0, screen_height() - b.toolbar_h - h - 6.0 * u);
+            let h = lines.len() as f32 * line_h + if wide() { 9.0 } else { 11.0 } * u;
+            let below = if wide() { 3.0 } else { 6.0 } * u;
+            let (x, y) = ((left + b.right - w) / 2.0, screen_height() - b.toolbar_h - h - below);
             rounded_rect(x, y, w, h, 14.0 * u, b.style.theme.panel);
             for (i, line) in lines.iter().enumerate() {
-                b.text_centered(line, x + w / 2.0, y + (15.0 + 19.0 * i as f32) * u, size, TEXT_LIGHT);
+                let middle = y + (h - (lines.len() as f32 - 1.0) * line_h) / 2.0 + line_h * i as f32;
+                b.text_centered(line, x + w / 2.0, middle, size, TEXT_LIGHT);
             }
             return;
         }
@@ -2499,7 +2593,7 @@ impl App {
     }
 
     fn draw_paused(&self, b: &Board) {
-        let (sw, sh) = (screen_width(), screen_height());
+        let (sw, sh) = (b.right, screen_height());
         let (w, h) = ((420.0 * b.ui).min(sw - 40.0 * b.ui), 170.0 * b.ui);
         let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
         rounded_rect(x, y, w, h, 16.0 * b.ui, b.style.theme.panel);
@@ -2531,7 +2625,7 @@ impl App {
     }
 
     fn draw_win_panel(&self, b: &Board, m: Vec2) {
-        let (sw, sh) = (screen_width(), screen_height());
+        let (sw, sh) = (b.right, screen_height());
         let u = b.ui;
         draw_rectangle(0.0, b.header_h, sw, sh - b.header_h - b.toolbar_h, DIM_SCREEN);
         let Area { x, y, w, h } = win_panel_area(b);
@@ -2603,7 +2697,7 @@ impl App {
 
 /// Where the panel after a win goes.
 fn win_panel_area(b: &Board) -> Area {
-    let (sw, sh, u) = (screen_width(), screen_height(), b.ui);
+    let (sw, sh, u) = (b.right, screen_height(), b.ui);
     let (w, h) = ((470.0 * u).min(sw - if touch() { 24.0 } else { 40.0 } * u), 306.0 * u);
     Area { x: (sw - w) / 2.0, y: (sh - h) / 2.0, w, h }
 }
@@ -2665,7 +2759,12 @@ async fn main() {
     };
     app.sound_working = sounds.working;
     app.sound_status = sounds.status.clone();
+    let mut screen = (screen_width(), screen_height());
     loop {
+        if screen != (screen_width(), screen_height()) {
+            screen = (screen_width(), screen_height());
+            app.screen_changed();
+        }
         let board = Board::new(&font, &app.game, app.style());
         app.update(&board, &mut sounds);
         // The game may have changed (a new deal or game): draw with a fresh layout.
