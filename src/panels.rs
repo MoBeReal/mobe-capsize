@@ -821,7 +821,12 @@ impl App {
             Action::ShowSlip(i) => return self.show_slip(i),
             Action::CheckUpdates(on) => s.updates = on,
             Action::LookForUpdate => return self.updates.look(),
-            Action::Update => return self.updates.install(),
+            Action::Update => {
+                // Offered again if this doesn't finish: Android may close the game when the
+                // player first allows it to install apps.
+                s.update_seen.clear();
+                self.updates.install();
+            }
             Action::ReleasePage => return updates::open_page(),
             Action::Practice(on) => {
                 self.set_practice(on);
