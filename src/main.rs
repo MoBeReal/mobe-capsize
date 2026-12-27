@@ -203,6 +203,10 @@ struct Anim {
     start: f64,
     dur: f64,
     z: usize,
+    /// The pile it goes to (before it goes home, if it does).
+    pile: usize,
+    /// Whether it crosses the table, rather than shifting within its own column.
+    travels: bool,
     /// For a card in a column that is turning over: the height of the column's middle. The
     /// column tips over around it as one piece.
     turn: Option<f32>,
@@ -217,6 +221,7 @@ struct Leg {
     start: f64,
     dur: f64,
     z: usize,
+    pile: usize,
 }
 
 impl Anim {
@@ -224,16 +229,27 @@ impl Anim {
         now >= self.home.map_or(self.start + self.dur, |h| h.start + h.dur)
     }
 
-    /// Drawing order: cards waiting to be dealt, then cards on the table, then cards on
-    /// their way home.
-    fn order(&self, now: f64) -> (u8, i32, usize) {
+    /// How high above the table the card is. Of two cards crossing the table, the one that
+    /// lands first is lower, so that no card drops through another when it lands.
+    fn height(&self, now: f64) -> Height {
         match self.home {
-            Some(h) if now >= h.start => (2, 0, h.z),
-            // Lower down a column is in front, also when cards of two moves are on their way.
-            _ => {
-                let y = if self.turn.is_some() { self.current(now).0.y } else { self.to.y };
-                ((self.start <= now) as u8, y as i32, self.z)
-            }
+            Some(h) if now >= h.start => (HOMEWARD, h.start + h.dur),
+            _ if now < self.start => (UNDEALT, -self.start),
+            _ if now >= self.start + self.dur => RESTING, // until it goes home
+            _ if self.turn.is_some() => (TURNING, 0.0),
+            _ if self.travels => (TRAVELLING, self.start + self.dur),
+            _ => (SHIFTING, 0.0),
+        }
+    }
+
+    /// The pile it belongs to now, and its place there, from the bottom up. Cards about to go
+    /// home lie on top of whatever else is in the column.
+    fn place(&self, now: f64) -> (usize, (bool, i64)) {
+        match self.home {
+            Some(h) if now >= h.start => (h.pile, (false, h.z as i64)),
+            // Until halfway, a column turning over is still in its old order.
+            _ if self.turn.is_some() && now < self.start + self.dur / 2.0 => (self.pile, (false, -(self.z as i64))),
+            home => (self.pile, (home.is_some(), self.z as i64)),
         }
     }
 
@@ -270,6 +286,52 @@ impl Anim {
             (pos, face, (t * PI).cos().abs())
         }
     }
+}
+
+/// How high above the table a card is drawn: the kind of movement, then the order within it.
+type Height = (u8, f64);
+const UNDEALT: u8 = 0;
+const RESTING: Height = (1, 0.0);
+const SHIFTING: u8 = 2;
+const TURNING: u8 = 3;
+const TRAVELLING: u8 = 4;
+const HOMEWARD: u8 = 5;
+
+/// The cards to draw over the ones lying still, lowest first, with their animations.
+///
+/// A card is never drawn below one that it will lie on when both are in place: where a card
+/// is still on its way, the cards that end up on top of it are lifted along with it, even
+/// those that already lie still (which have no animation here).
+fn stacking<'a>(placed: &HashMap<Key, Placed>, anims: &'a [Anim], now: f64) -> Vec<(Key, Option<&'a Anim>)> {
+    let moving: HashMap<Key, &Anim> = anims.iter().filter(|a| !a.done(now)).map(|a| (a.card.key(), a)).collect();
+    if moving.is_empty() {
+        return Vec::new();
+    }
+    let mut cards: Vec<_> = placed
+        .iter()
+        .map(|(k, p)| match moving.get(k) {
+            Some(a) => (a.place(now), a.height(now), *k, Some(*a)),
+            None => ((p.pile, (false, p.z as i64)), RESTING, *k, None),
+        })
+        .collect();
+    cards.sort_by_key(|c| c.0);
+    let mut below = (usize::MAX, RESTING); // the pile, and the highest card in it so far
+    for ((pile, _), height, ..) in &mut cards {
+        if below.0 != *pile {
+            below = (*pile, RESTING);
+        }
+        // (Cards still to be dealt aren't near their pile yet.)
+        if height.0 != UNDEALT {
+            if *height < below.1 {
+                *height = below.1;
+            }
+            below.1 = *height;
+        }
+    }
+    cards.retain(|(_, height, _, anim)| anim.is_some() || *height > RESTING);
+    // Cards at the same height stay in the order of their piles.
+    cards.sort_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal));
+    cards.into_iter().map(|(_, _, k, anim)| (k, anim)).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -934,6 +996,16 @@ impl App {
         }
         let ends = changed.iter().filter(|(_, p, a)| turns(p, a)).map(|(_, _, a)| a.pos.y);
         let (top, bottom) = ends.fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y + b.ch)));
+        // Cards that move together take equally long, so that they arrive as one piece. So do
+        // all the cards of a deal, so that they land in the order they set off.
+        let dealt = matches!(order, Order::Deal);
+        let group = |p: &Placed, a: &Placed| if dealt { (0, 0) } else { (p.pile, a.pile) };
+        let travels = |p: &Placed, a: &Placed| dealt || p.pile != a.pile || (p.pos.x - a.pos.x).abs() > 0.5;
+        let mut longest: HashMap<(usize, usize), f32> = HashMap::new();
+        for (_, p, a) in changed.iter().filter(|(_, p, a)| travels(p, a)) {
+            let way = longest.entry(group(p, a)).or_default();
+            *way = way.max((p.pos - a.pos).length());
+        }
         self.effects.retain(|(at, _)| *at <= now); // cancel what earlier animations had planned
         let mut landings: HashMap<i32, (usize, Area, f64)> = HashMap::new();
         let mut thud = false; // a column turning over lands with one sound
@@ -942,13 +1014,15 @@ impl App {
             let way = (p.pos - a.pos).length();
             let moved = way > 0.5;
             let turns = turns(&p, &a);
+            let travels = travels(&p, &a);
+            let pace = if travels { longest[&group(&p, &a)] } else { way };
             let start = now + stagger * i as f64;
             let dur = if turns && minimal {
                 0.01
             } else if turns {
                 TURN_TIME * speed
             } else if moved {
-                (MOVE_TIME + MOVE_TIME_PER_CARD * (way / b.cw) as f64).min(MOVE_TIME_MOST) * speed
+                (MOVE_TIME + MOVE_TIME_PER_CARD * (pace / b.cw) as f64).min(MOVE_TIME_MOST) * speed
             } else if minimal || p.face_up == a.face_up {
                 0.01
             } else {
@@ -995,6 +1069,8 @@ impl App {
                 start,
                 dur,
                 z: a.z,
+                pile: a.pile,
+                travels,
                 turn: turns.then_some((top + bottom) / 2.0),
                 home: None,
             });
@@ -1010,7 +1086,7 @@ impl App {
             };
             let dur = HOME_TIME * speed;
             let from = if anim.turn.is_some() { anim.to } else { anim.current(start).0 };
-            anim.home = Some(Leg { from, to: to.pos, start, dur, z: to.z });
+            anim.home = Some(Leg { from, to: to.pos, start, dur, z: to.z, pile: to.pile });
             self.home_effects.push((start + dur * 0.9, Effect::Sound(Sfx::Chime(k.1), 0.9), k));
             if !minimal {
                 self.home_effects.push((start + dur * 0.95, Effect::Sparkle(b.card_at(to.pos)), k));
@@ -2202,13 +2278,20 @@ impl App {
         );
         self.draw_scoreboard(b);
         self.draw_flip_buttons(b, m);
+        // Moving cards, cards waiting for their turn to go home, and cards that lie on those.
+        let placed = b.placements(&self.game);
+        let mut moving = stacking(&placed, &self.anims, now);
+        moving.retain(|(k, anim)| anim.is_some() || !skip.contains(k));
+        skip.extend(moving.iter().map(|(k, _)| *k));
         self.draw_piles(b, &skip);
         self.draw_highlights(b, m, now);
 
-        // Moving cards, and cards waiting for their turn to go home.
-        let mut moving: Vec<&Anim> = self.anims.iter().filter(|a| !a.done(now)).collect();
-        moving.sort_by_key(|a| a.order(now));
-        for a in moving {
+        for (k, anim) in moving {
+            let Some(a) = anim else {
+                let p = &placed[&k];
+                draw_card(b, &card_of(&self.game, k), p.pos.x, p.pos.y);
+                continue;
+            };
             let (pos, face_up, squeeze) = a.current(now);
             let card = Card { face_up, ..a.card };
             match a.tipping(now) {
@@ -2840,5 +2923,73 @@ mod tests {
         let ico = icon::ico_file(&[16, 32, 48, 256]);
         assert_eq!(&ico[0..4], &[0, 0, 1, 0]);
         assert_eq!(u16::from_le_bytes([ico[4], ico[5]]), 4);
+    }
+
+    // Cards in these tests are of one suit, and have the rank and place given.
+
+    fn lying(cards: &[(u8, usize, usize)]) -> HashMap<Key, Placed> {
+        let kind = PileKind::Tableau;
+        cards
+            .iter()
+            .map(|&(rank, pile, z)| ((0, rank), Placed { pos: Vec2::ZERO, face_up: true, z, pile, kind }))
+            .collect()
+    }
+
+    fn moving(rank: u8, pile: usize, z: usize, dur: f64) -> Anim {
+        Anim {
+            card: Card::new(rank, SUITS[0], true),
+            from: Vec2::ZERO,
+            to: Vec2::ZERO,
+            from_face: true,
+            start: 0.0,
+            dur,
+            z,
+            pile,
+            travels: true,
+            turn: None,
+            home: None,
+        }
+    }
+
+    fn drawn(placed: &HashMap<Key, Placed>, anims: &[Anim], now: f64) -> Vec<u8> {
+        stacking(placed, anims, now).iter().map(|(k, _)| k.1).collect()
+    }
+
+    #[test]
+    fn a_card_that_landed_stays_above_a_later_one_that_goes_under_it() {
+        let placed = lying(&[(1, 0, 0), (2, 0, 1), (3, 0, 2), (9, 1, 256)]);
+        let anims = [moving(2, 0, 1, 0.4), moving(3, 0, 2, 0.2)];
+        assert_eq!(drawn(&placed, &anims, 0.1), [2, 3]);
+        assert_eq!(drawn(&placed, &anims, 0.3), [2, 3], "the 3 lies still, but on top of the 2");
+        assert!(drawn(&placed, &anims, 0.5).is_empty());
+    }
+
+    #[test]
+    fn a_travelling_card_is_above_a_shifting_column_and_later_landings_above_earlier() {
+        let placed = lying(&[(1, 0, 0), (2, 1, 256), (3, 2, 512)]);
+        let shifting = Anim { travels: false, ..moving(3, 2, 512, 0.5) };
+        let anims = [moving(1, 0, 0, 0.4), moving(2, 1, 256, 0.3), shifting];
+        assert_eq!(drawn(&placed, &anims, 0.1), [3, 2, 1]);
+    }
+
+    #[test]
+    fn a_card_waiting_to_go_home_stays_on_top_of_its_column() {
+        // The 1 is home already as far as the game knows, and the 5 is arriving in its place.
+        let placed = lying(&[(4, 0, 0), (5, 0, 1), (6, 0, 2), (1, 7, 1792)]);
+        let leg = Leg { from: Vec2::ZERO, to: Vec2::ZERO, start: 1.0, dur: 0.4, z: 1792, pile: 7 };
+        let waiting = Anim { home: Some(leg), ..moving(1, 0, 1, 0.1) };
+        let anims = [waiting, moving(5, 0, 1, 0.4), moving(6, 0, 2, 0.4)];
+        for now in [0.05, 0.2, 0.39] {
+            assert_eq!(drawn(&placed, &anims, now), [5, 6, 1]);
+        }
+        assert_eq!(drawn(&placed, &anims, 1.2), [1]);
+    }
+
+    #[test]
+    fn a_column_turning_over_changes_order_halfway() {
+        let placed = lying(&[(1, 0, 0), (2, 0, 1), (3, 0, 2)]);
+        let anims = [1, 2, 3].map(|r| Anim { turn: Some(0.0), ..moving(r, 0, r as usize - 1, 0.4) });
+        assert_eq!(drawn(&placed, &anims, 0.1), [3, 2, 1]);
+        assert_eq!(drawn(&placed, &anims, 0.3), [1, 2, 3]);
     }
 }
