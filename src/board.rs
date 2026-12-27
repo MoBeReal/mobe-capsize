@@ -133,7 +133,7 @@ pub type Key = (usize, u8);
 pub struct Placed {
     pub pos: Vec2,
     pub face_up: bool,
-    pub z: usize, // drawing order: higher is on top
+    pub z: usize, // drawing order: higher is on top (256 for each pile, so a card's doesn't depend on other piles)
     pub pile: usize,
     pub kind: PileKind,
 }
@@ -288,12 +288,11 @@ impl<'a> Board<'a> {
     /// Where every card on the table is drawn.
     pub fn placements(&self, game: &Capsize) -> HashMap<Key, Placed> {
         let mut map = HashMap::with_capacity(110);
-        let mut z = 0;
         for (pile, cards) in game.piles().iter().enumerate() {
             let kind = self.layout.spots[pile].kind;
-            for (c, pos) in cards.iter().zip(self.card_positions(cards, pile)) {
+            for (i, (c, pos)) in cards.iter().zip(self.card_positions(cards, pile)).enumerate() {
+                let z = pile * 256 + i;
                 map.insert(c.key(), Placed { pos, face_up: c.face_up, z, pile, kind });
-                z += 1;
             }
         }
         map
