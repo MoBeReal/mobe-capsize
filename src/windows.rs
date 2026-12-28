@@ -221,8 +221,13 @@ mod tests {
         let exe = dir.join("game v0.6.0.exe");
         std::fs::copy(std::env::var_os("ComSpec").unwrap(), &exe).unwrap();
         let mut running = std::process::Command::new(&exe).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        // Windows can keep the file to itself for a moment while the program starts (error 32).
+        let started = std::time::Instant::now();
         for text in [b"one", b"two"] {
-            replace(&exe, text).unwrap();
+            while let Err(e) = replace(&exe, text) {
+                assert!(e.raw_os_error() == Some(32) && started.elapsed().as_secs() < 5, "{e}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
             assert_eq!(std::fs::read(&exe).unwrap(), text);
             assert!(!exe.with_extension("new").exists());
             if text == b"one" {
